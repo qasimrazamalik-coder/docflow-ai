@@ -3,9 +3,9 @@
 Status: the MVP is built and tested offline (23 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
 
 ## Phase 1: Local run and GitHub (about 30 min)
-- [ ] Unzip into a folder, `git init`, first commit.
-- [ ] Backend: venv, `pip install -r requirements-dev.txt`, `pytest -q` passes.
-- [ ] Frontend: `npm install`, `npm run build` passes, `npm run dev` works with the backend.
+- [x] Unzip into a folder, `git init`, first commit.
+- [x] Backend: venv, `pip install -r requirements-dev.txt`, `pytest -q` passes.
+- [x] Frontend: `npm install`, `npm run build` passes, `npm run dev` works with the backend.
 - [ ] Create the GitHub repo `docflow-ai` (public, for the assignment) and push `main`.
 - [ ] Check that CI is green on GitHub Actions.
 
