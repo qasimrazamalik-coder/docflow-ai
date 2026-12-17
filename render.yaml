@@ -12,8 +12,10 @@ services:
         value: production
       - key: DOCFLOW_JWT_SECRET
         generateValue: true
+      # Starts offline so the API boots without a key. Pick Groq and paste the key in the app under AI settings
+      # (editors only), or set this to openai_compatible together with DOCFLOW_LLM_API_KEY.
       - key: DOCFLOW_LLM_PROVIDER
-        value: openai_compatible
+        value: local
       - key: DOCFLOW_LLM_API_KEY
         sync: false
       - key: DOCFLOW_DEMO_USERS
