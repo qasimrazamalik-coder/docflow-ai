@@ -59,8 +59,8 @@ export default function App() {
 }
 
 function Login({ onLogin }: { onLogin: (u: { email: string; role: string }) => void }) {
-  const [email, setEmail] = useState("demo@docflow.ai");
-  const [password, setPassword] = useState("demo12345");
+  const [email, setEmail] = useState(import.meta.env.DEV ? "demo@docflow.ai" : "");
+  const [password, setPassword] = useState(import.meta.env.DEV ? "demo12345" : "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -97,7 +97,7 @@ function Login({ onLogin }: { onLogin: (u: { email: string; role: string }) => v
         <button className="primary" disabled={busy}>
           {busy ? "Signing in..." : "Sign in"}
         </button>
-        <p className="hint">Demo account is pre-filled.</p>
+        <p className="hint">{import.meta.env.DEV ? "Demo account is pre-filled." : "Demo login is in the README."}</p>
       </form>
     </main>
   );
