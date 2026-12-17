@@ -111,6 +111,15 @@ qa_history = Table(
     Column("created_at", DateTime(timezone=True), default=utcnow),
 )
 
+app_settings = Table(
+    "app_settings",
+    metadata,
+    Column("key", String(60), primary_key=True),
+    Column("value", JSON, nullable=False),
+    Column("updated_by", String(255), nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow, onupdate=utcnow),
+)
+
 
 @lru_cache
 def get_engine() -> Engine:

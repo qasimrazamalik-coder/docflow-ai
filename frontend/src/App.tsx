@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { api, ApiError, session, type Answer, type Doc, type Report, type Usage } from "./api";
+import { api, ApiError, session, type Answer, type Doc, type LLMSettings, type Report, type Usage } from "./api";
 
-type View = "documents" | "ask" | "usage";
+type View = "documents" | "ask" | "usage" | "settings";
+
+const VIEW_LABELS: Record<View, string> = { documents: "Documents", ask: "Ask documents", usage: "Usage & cost", settings: "AI settings" };
 
 const STEP_LABELS: Record<string, string> = {
   extract_text: "Extract text",
@@ -126,10 +128,16 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
     }
   }, [onLogout]);
 
+  const loadHealth = useCallback(() => {
+    api.health().then(setHealth).catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     refresh();
-    api.health().then(setHealth).catch(() => undefined);
-  }, [refresh]);
+    loadHealth();
+  }, [refresh, loadHealth]);
+
+  const views: View[] = user.role === "admin" ? ["documents", "ask", "usage", "settings"] : ["documents", "ask", "usage"];
 
   // Poll while any document is still being processed.
   const busy = docs.some((d) => d.status === "queued" || d.status === "processing");
@@ -144,9 +152,9 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
       <header className="topbar">
         <Logo />
         <nav>
-          {(["documents", "ask", "usage"] as View[]).map((v) => (
-            <button key={v} className={view === v ? "tab active" : "tab"} onClick={() => setView(v)}>
-              {v === "documents" ? "Documents" : v === "ask" ? "Ask documents" : "Usage & cost"}
+          {views.map((v) => (
+            <button key={v} className={view === v ? "tab active" : "tab"} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
+              {VIEW_LABELS[v]}
             </button>
           ))}
         </nav>
@@ -166,6 +174,7 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
         {view === "documents" && <DocumentsView docs={docs} refresh={refresh} selected={selected} setSelected={setSelected} />}
         {view === "ask" && <AskView docs={docs.filter((d) => d.status === "ready")} />}
         {view === "usage" && <UsageView />}
+        {view === "settings" && user.role === "admin" && <SettingsView onSaved={loadHealth} />}
       </main>
     </div>
   );
@@ -535,6 +544,198 @@ function UsageView() {
           </table>
         )}
       </div>
+    </div>
+  );
+}
+
+function SettingsView({ onSaved }: { onSaved: () => void }) {
+  const [data, setData] = useState<LLMSettings | null>(null);
+  const [providerId, setProviderId] = useState("local");
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [fastModel, setFastModel] = useState("");
+  const [smartModel, setSmartModel] = useState("");
+  const [models, setModels] = useState<string[]>([]);
+  const [busy, setBusy] = useState<"" | "test" | "save" | "clear">("");
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const pick = useCallback((settings: LLMSettings, id: string) => {
+    const p = settings.providers.find((x) => x.id === id);
+    const isActive = settings.active.provider === id;
+    setProviderId(id);
+    setApiKey("");
+    setModels([]);
+    setBaseUrl(isActive && p?.editable_url ? settings.active.base_url : p?.base_url ?? "");
+    setFastModel(isActive && id !== "local" ? settings.active.fast_model : p?.default_fast_model ?? "");
+    setSmartModel(isActive && id !== "local" ? settings.active.smart_model : p?.default_smart_model ?? "");
+  }, []);
+
+  useEffect(() => {
+    api
+      .llmSettings()
+      .then((s) => {
+        setData(s);
+        pick(s, s.active.provider);
+      })
+      .catch((e) => setNotice({ ok: false, text: errorText(e) }));
+  }, [pick]);
+
+  if (!data) return notice ? <p className="error">{notice.text}</p> : <p className="muted">Loading...</p>;
+  const provider = data.providers.find((p) => p.id === providerId) ?? data.providers[0];
+  const isLocal = provider.id === "local";
+  const payload = (extra: { clear_key?: boolean } = {}) => ({
+    provider: provider.id,
+    base_url: provider.editable_url ? baseUrl : undefined,
+    fast_model: isLocal ? undefined : fastModel,
+    smart_model: isLocal ? undefined : smartModel,
+    api_key: apiKey || undefined,
+    ...extra,
+  });
+  const missingKey = provider.needs_key && !provider.has_key && !apiKey.trim();
+  const locked = !data.editable;
+  const modelOptions = Array.from(new Set([provider.default_fast_model, provider.default_smart_model, ...models].filter(Boolean)));
+
+  const run = async (kind: "test" | "save" | "clear") => {
+    setBusy(kind);
+    setNotice(null);
+    try {
+      if (kind === "test") {
+        const res = await api.testLlmSettings(payload());
+        setModels(res.models);
+        setNotice({ ok: res.ok, text: res.message + (res.models.length ? ` ${res.models.length} models loaded into the model menus.` : "") });
+      } else {
+        const res = await api.saveLlmSettings(payload(kind === "clear" ? { clear_key: true } : {}));
+        setData(res);
+        setApiKey("");
+        onSaved();
+        setNotice({ ok: true, text: kind === "clear" ? "Saved key removed." : `Saved. ${provider.label} is now used for all AI tasks.` });
+      }
+    } catch (e) {
+      setNotice({ ok: false, text: errorText(e) });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <div className="stack settings">
+      <div className="card">
+        <div className="card-head">
+          <div>
+            <h2>AI provider</h2>
+            <p className="muted small">Pick which API runs extraction, summaries, insights and answers. Changes apply right away for every user.</p>
+          </div>
+          <span className="pill">Active: {data.providers.find((p) => p.id === data.active.provider)?.label ?? data.active.provider}</span>
+        </div>
+        {locked && (
+          <p className="notice warn" role="note">
+            View only. On this server, only accounts listed in <code>DOCFLOW_LLM_SETTINGS_EDITORS</code> can change the provider or keys.
+          </p>
+        )}
+        <div className="provider-menu" role="radiogroup" aria-label="AI provider">
+          {data.providers.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={p.id === providerId}
+              className={p.id === providerId ? "provider active" : "provider"}
+              onClick={() => {
+                setNotice(null);
+                pick(data, p.id);
+              }}
+            >
+              <span className="provider-name">{p.label}</span>
+              <span className="muted small">
+                {p.id === data.active.provider ? "In use" : !p.needs_key ? "No key needed" : p.has_key ? `Key ${p.key_hint}` : "Needs a key"}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <form
+        className="card form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!locked) run("save");
+        }}
+      >
+        <fieldset disabled={locked} className="plain">
+        <h2>{provider.label}</h2>
+        {isLocal ? (
+          <p className="muted small">The offline engine runs on the server with no API calls and no cost. Answers are extractive and simpler than a hosted model.</p>
+        ) : (
+          <>
+            {(provider.needs_key || provider.has_key || provider.editable_url) && (
+              <label>
+                API key
+                <input
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={provider.has_key ? `Saved key ${provider.key_hint} (from ${provider.key_source}). Paste to replace.` : provider.needs_key ? "Paste your API key" : "Optional"}
+                />
+                <span className="muted small">
+                  Stored encrypted on the server and never shown again.
+                  {provider.key_url && (
+                    <>
+                      {" "}
+                      <a href={provider.key_url} target="_blank" rel="noreferrer noopener">
+                        Get a {provider.label} key
+                      </a>
+                    </>
+                  )}
+                </span>
+              </label>
+            )}
+            {provider.editable_url && (
+              <label>
+                Base URL
+                <input type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://host/v1" spellCheck={false} />
+              </label>
+            )}
+            <div className="form-row">
+              <label>
+                Fast model <span className="muted small">extraction, summaries, short answers</span>
+                <input list="model-options" value={fastModel} onChange={(e) => setFastModel(e.target.value)} spellCheck={false} />
+              </label>
+              <label>
+                Smart model <span className="muted small">insights, analytical answers</span>
+                <input list="model-options" value={smartModel} onChange={(e) => setSmartModel(e.target.value)} spellCheck={false} />
+              </label>
+              <datalist id="model-options">
+                {modelOptions.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+          </>
+        )}
+        {notice && (
+          <p className={notice.ok ? "notice ok" : "error"} role="status" aria-live="polite">
+            {notice.text}
+          </p>
+        )}
+        <div className="actions start">
+          <button type="submit" className="primary" disabled={!!busy || missingKey}>
+            {busy === "save" ? "Saving..." : isLocal ? "Use offline engine" : `Save and use ${provider.label}`}
+          </button>
+          {!isLocal && (
+            <button type="button" onClick={() => run("test")} disabled={!!busy || missingKey}>
+              {busy === "test" ? "Testing..." : "Test connection & load models"}
+            </button>
+          )}
+          {provider.key_source === "saved" && (
+            <button type="button" className="ghost danger" onClick={() => run("clear")} disabled={!!busy || provider.id === data.active.provider}>
+              {busy === "clear" ? "Removing..." : "Remove saved key"}
+            </button>
+          )}
+        </div>
+        </fieldset>
+      </form>
     </div>
   );
 }

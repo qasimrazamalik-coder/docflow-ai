@@ -61,8 +61,8 @@ API docs (Swagger) are at http://localhost:8000/docs.
 ### Use a real LLM (free)
 
 1. Get a free key from [Groq](https://console.groq.com/keys) or [Google AI Studio](https://aistudio.google.com/apikey).
-2. In `backend/.env` set `DOCFLOW_LLM_PROVIDER=openai_compatible` and `DOCFLOW_LLM_API_KEY=...`. For Gemini also set the base URL and models shown in `.env.example`.
-3. Restart the backend. The header badge changes from "Offline engine" to "LLM connected".
+2. Sign in as an admin and open **AI settings**. Pick a provider from the menu (Offline engine, Groq, Google Gemini, OpenRouter, OpenAI, Ollama or any other OpenAI-compatible API), paste the key, click **Test connection & load models**, choose the fast and smart models, then **Save**. The change applies at once, with no restart. Keys are encrypted at rest with a key derived from `DOCFLOW_JWT_SECRET` and are never sent back to the browser (only the last four characters are shown). In production only the emails listed in `DOCFLOW_LLM_SETTINGS_EDITORS` can change these settings; other admins, such as a shared demo account, see them read-only.
+3. Alternatively, set `DOCFLOW_LLM_PROVIDER=openai_compatible` and `DOCFLOW_LLM_API_KEY=...` in `backend/.env` and restart. Settings saved in the page override these variables.
 
 ## Architecture
 
@@ -106,7 +106,7 @@ Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 cd backend && pytest -q
 ```
 
-23 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. CI runs the backend tests and the frontend build on every push.
+41 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight. CI runs the backend tests and the frontend build on every push.
 
 ## Project structure
 

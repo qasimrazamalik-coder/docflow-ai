@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import time
 import uuid
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -11,11 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import case, delete, desc, func, insert, select
 
-from . import local_ai
+from . import llm_settings, local_ai
 from .config import Settings, get_settings
 from .db import chunks, documents, get_engine, jobs, qa_history, reports, usage_events
 from .ingestion import IngestionError, detect_type, safe_filename
-from .llm import AIRouter
+from .llm import AIRouter, OpenAICompatibleClient, ProviderError
 from .pipeline import initial_steps, run_pipeline
 from .retrieval import HashedEmbedder, IndexedChunk, best_snippet, hybrid_search
 from .schemas import (
@@ -23,6 +24,7 @@ from .schemas import (
     Citation,
     DocumentOut,
     JobOut,
+    LLMSettingsIn,
     LoginRequest,
     QuestionRequest,
     ReportOut,
@@ -43,7 +45,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -65,7 +67,7 @@ async def unhandled(request: Request, exc: Exception):  # pragma: no cover - saf
 
 @lru_cache
 def get_router() -> AIRouter:
-    return AIRouter(get_settings())
+    return AIRouter(llm_settings.effective_settings(get_settings()))
 
 
 Router = Annotated[AIRouter, Depends(get_router)]
@@ -127,7 +129,7 @@ def _document_out(conn, row) -> DocumentOut:
 def health(router: Router) -> dict:
     return {
         "status": "ok",
-        "llm_provider": get_settings().llm_provider,
+        "llm_provider": router.settings.llm_provider,
         "fast_model": router.model_for("fast"),
         "smart_model": router.model_for("smart"),
     }
@@ -145,6 +147,86 @@ def login(body: LoginRequest, request: Request, cfg: SettingsDep) -> TokenRespon
 @app.get("/api/auth/me", tags=["auth"])
 def me(user: CurrentUser) -> dict:
     return user
+
+
+# ---- admin: LLM provider settings ---------------------------------------------------------------------------------
+
+
+def require_admin(user: RateLimitedUser) -> dict[str, str]:
+    if user["role"] != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admins only")
+    return user
+
+
+def require_settings_editor(user: RateLimitedUser, cfg: SettingsDep) -> dict[str, str]:
+    if not cfg.can_edit_llm_settings(user["email"], user["role"]):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "This account can view but not change AI settings. Add it to DOCFLOW_LLM_SETTINGS_EDITORS on the server.",
+        )
+    return user
+
+
+AdminUser = Annotated[dict[str, str], Depends(require_admin)]
+SettingsEditor = Annotated[dict[str, str], Depends(require_settings_editor)]
+
+
+def _candidate(body: LLMSettingsIn, cfg: Settings):
+    try:
+        return llm_settings.candidate(
+            cfg,
+            llm_settings.load_saved(),
+            body.provider,
+            body.base_url,
+            body.fast_model,
+            body.smart_model,
+            body.api_key,
+            body.clear_key,
+        )
+    except llm_settings.SettingsError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@app.get("/api/admin/llm", tags=["admin"])
+def get_llm_settings(admin: AdminUser, cfg: SettingsDep) -> dict:
+    return {**llm_settings.describe(cfg), "editable": cfg.can_edit_llm_settings(admin["email"], admin["role"])}
+
+
+@app.put("/api/admin/llm", tags=["admin"])
+def save_llm_settings(body: LLMSettingsIn, admin: SettingsEditor, cfg: SettingsDep, router: Router) -> dict:
+    value, effective = _candidate(body, cfg)
+    llm_settings.store(value, admin["email"])
+    router.apply(effective)
+    log.info(
+        "LLM provider set to %s (host %s) by %s", body.provider, llm_settings.base_url_host(value), admin["email"]
+    )
+    return {**llm_settings.describe(cfg, value), "editable": True}
+
+
+@app.post("/api/admin/llm/test", tags=["admin"])
+def test_llm_settings(body: LLMSettingsIn, _: SettingsEditor, cfg: SettingsDep) -> dict:
+    """Try a configuration without saving it: list models, then send a one-word prompt to the fast model."""
+    _, effective = _candidate(body, cfg)
+    if effective.llm_provider != "openai_compatible":
+        return {"ok": True, "message": "The offline engine needs no connection.", "models": []}
+    client = OpenAICompatibleClient(effective.model_copy(update={"llm_timeout_seconds": 20.0}))
+    models: list[str] = []
+    try:
+        models = client.list_models()
+    except (ProviderError, ValueError):
+        pass
+    started = time.perf_counter()
+    try:
+        _, pin, pout = client.chat(effective.llm_fast_model, "Reply with the single word OK.", "ping", False, 5)
+    except (ProviderError, KeyError, ValueError) as exc:
+        hint = " Check the API key." if "401" in str(exc) or "403" in str(exc) else ""
+        return {"ok": False, "message": f"Connection failed: {exc}.{hint}", "models": models}
+    latency = round((time.perf_counter() - started) * 1000)
+    return {
+        "ok": True,
+        "message": f"Connected. {effective.llm_fast_model} replied in {latency} ms ({pin + pout} tokens).",
+        "models": models,
+    }
 
 
 # ---- documents & workflow -----------------------------------------------------------------------------------------
@@ -465,7 +547,7 @@ def usage_summary(user: CurrentUser, cfg: SettingsDep, router: Router) -> dict:
             "remaining": max(0, cfg.user_daily_token_budget - used_today),
         },
         "policy": {
-            "provider": cfg.llm_provider,
+            "provider": router.settings.llm_provider,
             "fast_model": router.model_for("fast"),
             "smart_model": router.model_for("smart"),
             "routing": {

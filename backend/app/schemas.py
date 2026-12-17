@@ -125,3 +125,12 @@ class ReportOut(BaseModel):
     structured: dict
     markdown: str
     created_at: datetime
+
+
+class LLMSettingsIn(BaseModel):
+    provider: str = Field(max_length=40)
+    base_url: str | None = Field(default=None, max_length=300)
+    fast_model: str | None = Field(default=None, max_length=120)
+    smart_model: str | None = Field(default=None, max_length=120)
+    api_key: str | None = Field(default=None, max_length=500)
+    clear_key: bool = False

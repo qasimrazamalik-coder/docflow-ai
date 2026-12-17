@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 45.0
     llm_max_input_tokens: int = 6000
     llm_max_output_tokens: int = 900
+    # Who may change the provider, models and keys in the AI settings page (comma-separated emails, admins only).
+    # Empty: any admin in development; nobody in production, so a shared demo admin cannot redirect traffic.
+    llm_settings_editors: str = ""
 
     # Cost controls (USD per 1M tokens, used for estimates; free tiers are $0 billed but still metered)
     fast_input_price: float = 0.05
@@ -63,6 +66,14 @@ class Settings(BaseSettings):
     @property
     def upload_dir(self) -> Path:
         return self.data_dir / "uploads"
+
+    def can_edit_llm_settings(self, email: str, role: str) -> bool:
+        if role != "admin":
+            return False
+        editors = {e.strip().lower() for e in self.llm_settings_editors.split(",") if e.strip()}
+        if editors:
+            return email.lower() in editors
+        return self.environment != "production"
 
     @property
     def cors_origin_list(self) -> list[str]:

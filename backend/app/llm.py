@@ -85,6 +85,9 @@ class TTLCache:
             return None
         return item[1]
 
+    def clear(self) -> None:
+        self._items.clear()
+
     def set(self, key: str, value: Any) -> None:
         if len(self._items) >= self.max_items:
             self._items.pop(next(iter(self._items)))
@@ -135,24 +138,65 @@ class OpenAICompatibleClient:
             )
         raise ProviderError("provider unavailable")
 
+    def list_models(self) -> list[str]:
+        headers = {"Authorization": f"Bearer {self.settings.llm_api_key}"} if self.settings.llm_api_key else {}
+        try:
+            response = self._client.get("/models", headers=headers)
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"network error: {exc.__class__.__name__}") from exc
+        if response.status_code >= 400:
+            raise ProviderError(f"provider returned HTTP {response.status_code}")
+        items = response.json().get("data") or []
+        return sorted({str(m.get("id")) for m in items if isinstance(m, dict) and m.get("id")})
+
+
+@dataclass(frozen=True)
+class RouterState:
+    """Provider configuration a single AI call runs with. Swapped as a whole so calls never see a mix."""
+
+    settings: Settings
+    remote: Any  # OpenAICompatibleClient | None (tests substitute a fake)
+
 
 class AIRouter:
     def __init__(self, settings: Settings) -> None:
-        self.settings = settings
         self.cache = TTLCache(settings.cache_ttl_seconds)
-        self.remote = OpenAICompatibleClient(settings) if settings.llm_provider == "openai_compatible" else None
+        self._state = RouterState(settings, self._client_for(settings))
+
+    @staticmethod
+    def _client_for(settings: Settings) -> "OpenAICompatibleClient | None":
+        return OpenAICompatibleClient(settings) if settings.llm_provider == "openai_compatible" else None
+
+    @property
+    def settings(self) -> Settings:
+        return self._state.settings
+
+    @property
+    def remote(self) -> Any:
+        return self._state.remote
+
+    @remote.setter
+    def remote(self, client: Any) -> None:
+        self._state = RouterState(self._state.settings, client)
+
+    def apply(self, settings: Settings) -> None:
+        """Switch provider, models or key at runtime (admin Settings page). Calls in flight keep their snapshot."""
+        self._state = RouterState(settings, self._client_for(settings))
+        self.cache.clear()  # never serve answers produced by the previous provider
 
     # ---- policy -------------------------------------------------------------------------------------------------
 
-    def model_for(self, tier: Tier) -> str:
-        if tier == "local" or not self.remote:
+    def model_for(self, tier: Tier, state: RouterState | None = None) -> str:
+        state = state or self._state
+        if tier == "local" or not state.remote:
             return "local-extractive"
-        return self.settings.llm_fast_model if tier == "fast" else self.settings.llm_smart_model
+        return state.settings.llm_fast_model if tier == "fast" else state.settings.llm_smart_model
 
-    def price(self, tier: Tier, prompt_tokens: int, completion_tokens: int) -> float:
-        if tier == "local" or not self.remote:
+    def price(self, tier: Tier, prompt_tokens: int, completion_tokens: int, state: RouterState | None = None) -> float:
+        state = state or self._state
+        if tier == "local" or not state.remote:
             return 0.0
-        s = self.settings
+        s = state.settings
         pin, pout = (
             (s.fast_input_price, s.fast_output_price) if tier == "fast" else (s.smart_input_price, s.smart_output_price)
         )
@@ -170,11 +214,14 @@ class AIRouter:
             ).scalar_one()
         return int(value)
 
-    def choose_tier(self, task: str, owner: str, estimated_tokens: int, prefer: Tier | None = None) -> Tier:
-        if not self.remote:
+    def choose_tier(
+        self, task: str, owner: str, estimated_tokens: int, prefer: Tier | None = None, state: RouterState | None = None
+    ) -> Tier:
+        state = state or self._state
+        if not state.remote:
             return "local"
         tier: Tier = prefer or TASK_TIERS.get(task, "fast")
-        remaining = self.settings.user_daily_token_budget - self.tokens_used_today(owner)
+        remaining = state.settings.user_daily_token_budget - self.tokens_used_today(owner)
         if estimated_tokens > remaining:
             return "local"
         if tier == "smart" and estimated_tokens > remaining * 0.5:
@@ -194,10 +241,11 @@ class AIRouter:
         job_id: str | None = None,
         prefer: Tier | None = None,
     ) -> tuple[Any, Usage]:
-        prompt = truncate_to_tokens(prompt, self.settings.llm_max_input_tokens)
-        estimated = estimate_tokens(SYSTEM_GUARD + prompt) + self.settings.llm_max_output_tokens
-        tier = self.choose_tier(task, owner, estimated, prefer)
-        model = self.model_for(tier)
+        state = self._state  # one consistent provider config for this whole call
+        prompt = truncate_to_tokens(prompt, state.settings.llm_max_input_tokens)
+        estimated = estimate_tokens(SYSTEM_GUARD + prompt) + state.settings.llm_max_output_tokens
+        tier = self.choose_tier(task, owner, estimated, prefer, state)
+        model = self.model_for(tier, state)
 
         cache_key = hashlib.sha256(f"{task}|{model}|{prompt}".encode()).hexdigest()
         cached = self.cache.get(cache_key)
@@ -211,7 +259,7 @@ class AIRouter:
             usage = Usage(model=model, tier="local", prompt_tokens=0, completion_tokens=0, cost_usd=0.0, cached=False)
         else:
             try:
-                result, usage = self._remote(task, tier, model, prompt, schema)
+                result, usage = self._remote(state, tier, model, prompt, schema)
             except (ProviderError, ValidationError, ValueError, KeyError) as exc:
                 log.warning("AI task %s fell back to local engine: %s", task, exc)
                 result = local_fn()
@@ -224,12 +272,16 @@ class AIRouter:
                     cached=False,
                 )
 
-        self.cache.set(cache_key, result)
+        if state is self._state:  # skip caching if the provider changed while this call ran
+            self.cache.set(cache_key, result)
         self._record(owner, job_id, task, usage)
         return result, usage
 
-    def _remote(self, task: str, tier: Tier, model: str, prompt: str, schema: type[T] | None) -> tuple[Any, Usage]:
-        assert self.remote is not None
+    def _remote(
+        self, state: RouterState, tier: Tier, model: str, prompt: str, schema: type[T] | None
+    ) -> tuple[Any, Usage]:
+        if state.remote is None:
+            raise ProviderError("no remote provider configured")
         system = SYSTEM_GUARD
         if schema is not None:
             system += "\nRespond with one JSON object only, matching this JSON schema:\n" + json.dumps(
@@ -238,8 +290,8 @@ class AIRouter:
         total_in = total_out = 0
         last_error: Exception | None = None
         for _ in range(2):  # one retry on invalid JSON
-            content, pin, pout = self.remote.chat(
-                model, system, prompt, schema is not None, self.settings.llm_max_output_tokens
+            content, pin, pout = state.remote.chat(
+                model, system, prompt, schema is not None, state.settings.llm_max_output_tokens
             )
             total_in += pin
             total_out += pout
@@ -259,7 +311,7 @@ class AIRouter:
             tier=tier,
             prompt_tokens=total_in,
             completion_tokens=total_out,
-            cost_usd=self.price(tier, total_in, total_out),
+            cost_usd=self.price(tier, total_in, total_out, state),
             cached=False,
         )
         return result, usage

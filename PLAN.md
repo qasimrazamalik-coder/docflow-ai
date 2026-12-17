@@ -1,6 +1,6 @@
 # PLAN.md: remaining work
 
-Status: the MVP is built and tested offline (23 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
+Status: the MVP is built and tested offline (41 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
 
 ## Phase 1: Local run and GitHub (about 30 min)
 - [x] Unzip into a folder, `git init`, first commit.
@@ -17,7 +17,7 @@ Status: the MVP is built and tested offline (23 tests passing, frontend builds, 
 - [ ] Check the Usage page shows real tokens, cost and a cache hit.
 
 ## Phase 3: Deploy (about 1 h)
-- [ ] API on Render via `render.yaml`. Set the Groq key, new demo passwords and the CORS origin. See `docs/DEPLOYMENT.md`.
+- [ ] API on Render via `render.yaml`. Set the Groq key, new demo passwords, the CORS origin and `DOCFLOW_LLM_SETTINGS_EDITORS` (your private admin email only). See `docs/DEPLOYMENT.md`.
 - [ ] Frontend on Vercel, root `frontend`, `VITE_API_URL` set to the Render URL.
 - [ ] Smoke test the live site: login, upload, report, Q&A, usage.
 - [ ] Add the live demo link and demo login to the README.

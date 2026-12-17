@@ -18,6 +18,8 @@ services:
         sync: false
       - key: DOCFLOW_DEMO_USERS
         sync: false
+      - key: DOCFLOW_LLM_SETTINGS_EDITORS
+        sync: false
       - key: DOCFLOW_CORS_ORIGINS
         sync: false
       - key: DOCFLOW_DATABASE_URL

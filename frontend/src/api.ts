@@ -20,6 +20,26 @@ export type Usage = {
   policy: { provider: string; fast_model: string; smart_model: string; routing: Record<string, string> };
 };
 
+export type LLMProvider = {
+  id: string;
+  label: string;
+  base_url: string;
+  default_fast_model: string;
+  default_smart_model: string;
+  needs_key: boolean;
+  key_url: string;
+  editable_url: boolean;
+  has_key: boolean;
+  key_hint: string | null;
+  key_source: "saved" | "environment" | null;
+};
+export type LLMSettings = {
+  active: { provider: string; base_url: string; fast_model: string; smart_model: string; source: "saved" | "environment" };
+  providers: LLMProvider[];
+  editable: boolean;
+};
+export type LLMSettingsInput = { provider: string; base_url?: string; fast_model?: string; smart_model?: string; api_key?: string; clear_key?: boolean };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -91,4 +111,8 @@ export const api = {
   },
   ask: (question: string, document_ids: string[]) => request<Answer>("/api/qa", { method: "POST", body: JSON.stringify({ question, document_ids }) }),
   usage: () => request<Usage>("/api/usage"),
+  llmSettings: () => request<LLMSettings>("/api/admin/llm"),
+  saveLlmSettings: (body: LLMSettingsInput) => request<LLMSettings>("/api/admin/llm", { method: "PUT", body: JSON.stringify(body) }),
+  testLlmSettings: (body: LLMSettingsInput) =>
+    request<{ ok: boolean; message: string; models: string[] }>("/api/admin/llm/test", { method: "POST", body: JSON.stringify(body) }),
 };
