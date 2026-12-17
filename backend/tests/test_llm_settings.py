@@ -152,3 +152,13 @@ def test_apply_clears_cache_and_keeps_in_flight_snapshot():
     router.apply(Settings(llm_provider="local", jwt_secret="x", llm_fast_model="other"))
     assert router.cache.get("k") is None
     assert router._state is not before and before.settings.llm_fast_model != "other"
+
+
+def test_production_refuses_default_demo_passwords():
+    from app.config import Settings
+
+    with pytest.raises(RuntimeError, match="DOCFLOW_DEMO_USERS"):
+        Settings(environment="production", jwt_secret="x" * 40).validate_for_runtime()
+    Settings(
+        environment="production", jwt_secret="x" * 40, demo_users="a@b.co:long-random-pass:user"
+    ).validate_for_runtime()

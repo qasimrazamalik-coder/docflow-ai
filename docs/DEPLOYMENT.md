@@ -1,6 +1,19 @@
 # Deployment Guide
 
-The recommended free setup is the API on **Render** and the frontend on **Vercel**. Any Docker host works for the API.
+The free setup is the API on a **Hugging Face Docker Space** (no card needed) or **Render** (asks for a card to verify), and the frontend on **Vercel**. Any Docker host works for the API.
+
+## 0. API on Hugging Face Spaces (free, no card)
+
+1. Sign in at huggingface.co and create a token with **write** access (Settings > Access Tokens).
+2. Log in once on your machine; you paste the token yourself:
+   ```bash
+   pip install huggingface_hub
+   hf auth login
+   ```
+3. From the repository root: `python scripts/deploy_hf_space.py`. It creates the public Space `<you>/docflow-api`, stores a generated `DOCFLOW_JWT_SECRET` as a Space secret, sets `DOCFLOW_ENVIRONMENT=production` and `DOCFLOW_LLM_PROVIDER=local`, and uploads only `Dockerfile`, `requirements.txt` and `app/` from `backend/` (never `.env`).
+4. In the Space **Settings > Variables and secrets**, add the secrets `DOCFLOW_DEMO_USERS` and `DOCFLOW_LLM_SETTINGS_EDITORS` (see below). In production the API refuses to start with the default demo passwords, so the Space shows an error until you set them.
+5. After the frontend is deployed: `python scripts/deploy_hf_space.py --cors https://<your-app>.vercel.app`.
+6. Check `https://<you>-docflow-api.hf.space/api/health`. Free Spaces sleep when idle and storage resets on restart, which is fine for a demo; set `DOCFLOW_DATABASE_URL` for persistence.
 
 ## 1. API on Render (free plan)
 
@@ -32,7 +45,7 @@ docker compose up --build
 
 ## Production checklist
 
-- [ ] `DOCFLOW_ENVIRONMENT=production` (the API refuses to start with the default JWT secret)
+- [ ] `DOCFLOW_ENVIRONMENT=production` (the API refuses to start with the default JWT secret or default demo passwords)
 - [ ] Strong, unique `DOCFLOW_JWT_SECRET`
 - [ ] Demo passwords changed
 - [ ] `DOCFLOW_LLM_SETTINGS_EDITORS` lists only private admin accounts (never the public demo login)

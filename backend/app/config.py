@@ -6,6 +6,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 INSECURE_DEFAULT_SECRET = "dev-only-change-me"
+DEFAULT_DEMO_USERS = "demo@docflow.ai:demo12345:admin,viewer@docflow.ai:viewer12345:user"
 
 
 class Settings(BaseSettings):
@@ -19,7 +20,7 @@ class Settings(BaseSettings):
     # Auth (demo accounts; replace with a real identity provider in production)
     jwt_secret: str = INSECURE_DEFAULT_SECRET
     access_token_minutes: int = 240
-    demo_users: str = "demo@docflow.ai:demo12345:admin,viewer@docflow.ai:viewer12345:user"
+    demo_users: str = DEFAULT_DEMO_USERS
 
     # Uploads
     max_upload_mb: int = 15
@@ -85,6 +86,8 @@ class Settings(BaseSettings):
         """Refuse to start in production with insecure defaults."""
         if self.environment == "production" and self.jwt_secret == INSECURE_DEFAULT_SECRET:
             raise RuntimeError("DOCFLOW_JWT_SECRET must be set in production.")
+        if self.environment == "production" and self.demo_users == DEFAULT_DEMO_USERS:
+            raise RuntimeError("DOCFLOW_DEMO_USERS must be set in production; the default passwords are public.")
         if self.llm_provider == "openai_compatible" and not self.llm_api_key and "localhost" not in self.llm_base_url:
             raise RuntimeError("DOCFLOW_LLM_API_KEY is required when DOCFLOW_LLM_PROVIDER=openai_compatible.")
         if self.embedder not in {"hashed", "fastembed"}:
