@@ -1,0 +1,24 @@
+# Render blueprint for the API (free plan). Frontend deploys to Vercel.
+services:
+  - type: web
+    name: docflow-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DOCFLOW_ENVIRONMENT
+        value: production
+      - key: DOCFLOW_JWT_SECRET
+        generateValue: true
+      - key: DOCFLOW_LLM_PROVIDER
+        value: openai_compatible
+      - key: DOCFLOW_LLM_API_KEY
+        sync: false
+      - key: DOCFLOW_DEMO_USERS
+        sync: false
+      - key: DOCFLOW_CORS_ORIGINS
+        sync: false
+      - key: DOCFLOW_DATABASE_URL
+        sync: false

@@ -1,0 +1,94 @@
+// Typed client for the DocFlow AI API.
+
+const BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
+const TOKEN_KEY = "docflow.token";
+
+export type Step = { name: string; status: string; started_at: string | null; finished_at: string | null; detail: string };
+export type Job = { id: string; document_id: string; status: string; steps: Step[]; error: string | null; created_at: string; finished_at: string | null; report_id: string | null };
+export type Doc = { id: string; filename: string; file_type: string; size_bytes: number; char_count: number; page_count: number; status: string; created_at: string; latest_job: Job | null; report_id: string | null };
+export type Amount = { value: string; context: string };
+export type Fields = { document_type: string; title: string; parties: string[]; dates: string[]; amounts: Amount[]; key_points: string[]; action_items: string[]; risks: string[] };
+export type Insights = { executive_summary: string; recommendations: string[]; open_questions: string[] };
+export type Report = { id: string; document_id: string; job_id: string; filename: string; document_type: string; summary: string; structured: { fields: Fields; insights: Insights }; markdown: string; created_at: string };
+export type Citation = { ref: number; document_id: string; filename: string; page: number | null; chunk: number; score: number; snippet: string };
+export type Answer = { id: string; question: string; answer: string; citations: Citation[]; model: string; tier: string; cached: boolean; tokens: number; cost_usd: number };
+export type UsageRow = { operation: string; tier: string; model: string; calls: number; prompt_tokens: number; completion_tokens: number; cost_usd: number; cache_hits: number };
+export type Usage = {
+  by_operation: UsageRow[];
+  totals: { calls: number; tokens: number; cost_usd: number; cache_hits: number };
+  budget: { daily_token_budget: number; used_last_24h: number; remaining: number };
+  policy: { provider: string; fast_model: string; smart_model: string; routing: Record<string, string> };
+};
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export const session = {
+  get: () => {
+    try {
+      return localStorage.getItem(TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  },
+  set: (token: string | null) => {
+    try {
+      if (token) localStorage.setItem(TOKEN_KEY, token);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* storage unavailable: session lasts for this tab only */
+    }
+  },
+};
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = session.get();
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
+  const response = await fetch(`${BASE}${path}`, { ...init, headers });
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try {
+      const body = await response.json();
+      if (typeof body.detail === "string") message = body.detail;
+    } catch {
+      /* non-JSON error */
+    }
+    if (response.status === 401) session.set(null);
+    throw new ApiError(response.status, message);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  login: (email: string, password: string) =>
+    request<{ access_token: string; email: string; role: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  me: () => request<{ email: string; role: string }>("/api/auth/me"),
+  health: () => request<{ status: string; llm_provider: string; fast_model: string; smart_model: string }>("/api/health"),
+  documents: () => request<Doc[]>("/api/documents"),
+  document: (id: string) => request<Doc>(`/api/documents/${id}`),
+  upload: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<Doc>("/api/documents", { method: "POST", body: form });
+  },
+  reprocess: (id: string) => request<Job>(`/api/documents/${id}/reprocess`, { method: "POST" }),
+  remove: (id: string) => request<void>(`/api/documents/${id}`, { method: "DELETE" }),
+  report: (id: string) => request<Report>(`/api/reports/${id}`),
+  downloadReport: async (id: string, format: "md" | "json", filename: string) => {
+    const token = session.get();
+    const response = await fetch(`${BASE}/api/reports/${id}/download?format=${format}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!response.ok) throw new ApiError(response.status, "Download failed");
+    const url = URL.createObjectURL(await response.blob());
+    const link = Object.assign(document.createElement("a"), { href: url, download: `${filename.replace(/\.[^.]+$/, "")}-report.${format}` });
+    link.click();
+    URL.revokeObjectURL(url);
+  },
+  ask: (question: string, document_ids: string[]) => request<Answer>("/api/qa", { method: "POST", body: JSON.stringify({ question, document_ids }) }),
+  usage: () => request<Usage>("/api/usage"),
+};

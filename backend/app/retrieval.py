@@ -1,0 +1,144 @@
+"""Hybrid retrieval: BM25 keyword scoring plus a vector similarity score, merged with Reciprocal Rank Fusion.
+
+The default embedder is a local hashed bag-of-words-and-trigrams model, so retrieval works with no API key and no
+model download. The Embedder interface lets a production deployment swap in a hosted or local neural model.
+"""
+
+import hashlib
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Protocol
+
+TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'-][a-z0-9]+)*")
+STOPWORDS = frozenset(
+    "a an and are as at be by for from has have in is it its of on or that the this to was were will with "
+    "what which who whom how when where why does do did can could should would shall may might must".split()
+)
+
+
+def tokenize(text: str) -> list[str]:
+    return [t for t in TOKEN_RE.findall(text.lower()) if t not in STOPWORDS and len(t) > 1]
+
+
+class Embedder(Protocol):
+    dimensions: int
+
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class HashedEmbedder:
+    """Deterministic feature-hashing embedder over word unigrams, bigrams and character trigrams."""
+
+    def __init__(self, dimensions: int = 512) -> None:
+        self.dimensions = dimensions
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed_one(text) for text in texts]
+
+    def _features(self, text: str) -> list[tuple[str, float]]:
+        words = tokenize(text)
+        feats: list[tuple[str, float]] = [(f"w:{w}", 1.0) for w in words]
+        feats += [(f"b:{a}_{b}", 0.7) for a, b in zip(words, words[1:])]
+        for w in words:
+            padded = f"#{w}#"
+            feats += [(f"c:{padded[i : i + 3]}", 0.25) for i in range(len(padded) - 2)]
+        return feats
+
+    def _embed_one(self, text: str) -> list[float]:
+        vector = [0.0] * self.dimensions
+        for feature, weight in self._features(text):
+            digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
+            bucket = int.from_bytes(digest[:4], "big") % self.dimensions
+            sign = 1.0 if digest[4] & 1 else -1.0
+            vector[bucket] += sign * weight
+        norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+        return [round(v / norm, 6) for v in vector]
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+@dataclass
+class IndexedChunk:
+    id: str
+    document_id: str
+    filename: str
+    idx: int
+    page: int | None
+    text: str
+    embedding: list[float]
+
+
+@dataclass
+class Hit:
+    chunk: IndexedChunk
+    score: float
+    bm25_rank: int | None
+    vector_rank: int | None
+
+
+def bm25_scores(query_terms: list[str], docs: list[list[str]], k1: float = 1.5, b: float = 0.75) -> list[float]:
+    n = len(docs)
+    if n == 0:
+        return []
+    avgdl = sum(len(d) for d in docs) / n or 1.0
+    df: Counter[str] = Counter()
+    for d in docs:
+        df.update(set(d))
+    scores = []
+    for d in docs:
+        tf = Counter(d)
+        dl = len(d) or 1
+        s = 0.0
+        for term in query_terms:
+            if term not in tf:
+                continue
+            idf = math.log(1 + (n - df[term] + 0.5) / (df[term] + 0.5))
+            s += idf * tf[term] * (k1 + 1) / (tf[term] + k1 * (1 - b + b * dl / avgdl))
+        scores.append(s)
+    return scores
+
+
+def hybrid_search(query: str, chunks: list[IndexedChunk], embedder: Embedder, k: int = 6, rrf_k: int = 60) -> list[Hit]:
+    if not chunks or not query.strip():
+        return []
+    query_terms = tokenize(query)
+    bm25 = bm25_scores(query_terms, [tokenize(c.text) for c in chunks])
+    qvec = embedder.embed([query])[0]
+    vec = [cosine(qvec, c.embedding) for c in chunks]
+
+    bm25_order = [i for i in sorted(range(len(chunks)), key=lambda i: -bm25[i]) if bm25[i] > 0]
+    vec_order = [i for i in sorted(range(len(chunks)), key=lambda i: -vec[i]) if vec[i] > 0.05]
+    bm25_rank = {i: r for r, i in enumerate(bm25_order)}
+    vec_rank = {i: r for r, i in enumerate(vec_order)}
+
+    fused: dict[int, float] = {}
+    for i, r in bm25_rank.items():
+        fused[i] = fused.get(i, 0.0) + 1.0 / (rrf_k + r + 1)
+    for i, r in vec_rank.items():
+        fused[i] = fused.get(i, 0.0) + 1.0 / (rrf_k + r + 1)
+
+    ranked = sorted(fused, key=lambda i: -fused[i])[:k]
+    top = fused[ranked[0]] if ranked else 1.0
+    return [
+        Hit(chunk=chunks[i], score=round(fused[i] / top, 3), bm25_rank=bm25_rank.get(i), vector_rank=vec_rank.get(i))
+        for i in ranked
+    ]
+
+
+def best_snippet(text: str, query: str, width: int = 420) -> str:
+    """Return the part of a chunk that best matches the query, so citations show the relevant passage."""
+    if len(text) <= width:
+        return text
+    q_terms = set(tokenize(query))
+    best_pos, best_score = 0, -1
+    for match in re.finditer(r"[^.!?\n]+[.!?]?", text):
+        score = len(q_terms & set(tokenize(match.group(0))))
+        if score > best_score:
+            best_pos, best_score = match.start(), score
+    start = max(0, min(best_pos - width // 4, len(text) - width))
+    snippet = text[start : start + width].strip()
+    return ("... " if start > 0 else "") + snippet + (" ..." if start + width < len(text) else "")

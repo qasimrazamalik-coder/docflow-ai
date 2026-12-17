@@ -1,0 +1,21 @@
+Q4 Marketing Review - Meeting Notes
+Date: 10 December 2026
+Attendees: Sara Ahmed (Bluepeak Retail), Daniel Ortiz (Northwind Analytics), Priya Nair (Paid Media)
+
+Agenda: Q4 campaign results, budget for Q1 2027, reporting automation.
+
+Q4 results: Paid social revenue grew 18% quarter on quarter, but email revenue declined 6% because the
+newsletter list shrank after the data clean-up. Cost per acquisition rose to $42 from $35, which is above
+the $38 target.
+
+Budget: The team agreed to propose a Q1 2027 paid media budget of $45,000, subject to finance approval.
+
+Risks: The delay in the product feed update could hurt Google Shopping performance in January. There is
+also a risk that the Black Friday attribution data is incomplete.
+
+Action items:
+- Daniel will automate the weekly performance report by 20 December 2026.
+- Priya must send the revised Q1 media plan to finance by 18 December 2026.
+- Sara should confirm the newsletter re-engagement campaign owner.
+
+Next meeting: 7 January 2027.

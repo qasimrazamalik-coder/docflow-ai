@@ -1,0 +1,155 @@
+# DocFlow AI
+
+**AI-powered business document processing, retrieval-augmented Q&A and automated report generation.**
+
+Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for search, pulls out structured business data (parties, dates, amounts, action items, risks), writes an executive summary, and produces a downloadable business report. You can then ask questions across your documents and get answers that cite the exact passages they come from. Every AI call goes through a cost-aware router that picks the cheapest suitable model, caches repeats and enforces a daily token budget.
+
+![Report view](docs/screenshots/02-report.png)
+
+| Ask with citations | Usage and cost |
+|---|---|
+| ![Ask](docs/screenshots/04-ask-with-citations.png) | ![Usage](docs/screenshots/05-usage-cost.png) |
+
+## Features
+
+| Capability | How it works |
+|---|---|
+| **Document processing** | PDF (per page), DOCX (paragraphs and tables) and TXT. Files are checked by content, not only by extension, and stored under generated names. |
+| **AI analysis** | Structured extraction validated against a Pydantic schema, an executive summary, and recommendations with open questions. |
+| **RAG with sources** | Hybrid retrieval (BM25 keyword scoring + vector similarity, merged with Reciprocal Rank Fusion). Answers cite numbered passages with file name, page, chunk and a highlighted snippet. Questions can be scoped to selected documents. |
+| **Workflow automation** | A six-step pipeline (extract, index, extract fields, summarize, insights, report) runs in the background. Each step's status, timing and detail is stored and shown live in the UI. |
+| **Business reports** | Markdown report with summary, key points, parties, dates, amounts, action items, risks and recommendations. Download as `.md` or `.json`. |
+| **Cost-aware AI** | Task-based model tiers, input trimming, prompt caching, a per-user daily token budget with automatic downgrade, JSON validation with one retry, and an offline fallback. A usage page shows calls, tokens, cache hits and estimated cost. See [docs/COST_STRATEGY.md](docs/COST_STRATEGY.md). |
+| **Processing history** | Every document, job, report and question is stored per user. Reprocess or delete documents from the UI. |
+| **Security** | JWT auth, per-user data isolation, rate limiting, upload size and type checks, prompt-injection guard, secrets only from environment variables. See [SECURITY.md](SECURITY.md). |
+| **Works with no API key** | The default `local` provider runs every AI task with a deterministic offline engine, so the whole app runs and the tests pass with zero cost and no network. Add a free Groq or Gemini key for LLM quality. |
+
+## Tech stack
+
+- **Frontend:** React 18, TypeScript, Vite. Markdown rendering is sanitized with DOMPurify.
+- **Backend:** Python, FastAPI, Pydantic v2, SQLAlchemy Core.
+- **Storage:** SQLite by default; Postgres (for example Supabase) through one environment variable.
+- **AI:** any OpenAI-compatible endpoint (Groq, Gemini, OpenRouter, Ollama, OpenAI) through a small `httpx` client, with no vendor SDK lock-in.
+- **Ops:** Docker, Docker Compose, GitHub Actions CI, Render blueprint (API) and Vercel config (frontend).
+
+## Quick start
+
+Requirements: Python 3.11+ and Node 20+.
+
+```bash
+# 1. Backend
+cd backend
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+cp .env.example .env               # works as-is in offline mode
+uvicorn app.main:app --reload --port 8000
+
+# 2. Frontend (new terminal)
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and sign in with the demo account (pre-filled): `demo@docflow.ai` / `demo12345`.
+Then upload the files in [`samples/`](samples): a two-page invoice PDF, a services agreement DOCX and meeting notes TXT, all fictional.
+
+API docs (Swagger) are at http://localhost:8000/docs.
+
+**With Docker:** `docker compose up --build`, then open http://localhost:5173.
+
+### Use a real LLM (free)
+
+1. Get a free key from [Groq](https://console.groq.com/keys) or [Google AI Studio](https://aistudio.google.com/apikey).
+2. In `backend/.env` set `DOCFLOW_LLM_PROVIDER=openai_compatible` and `DOCFLOW_LLM_API_KEY=...`. For Gemini also set the base URL and models shown in `.env.example`.
+3. Restart the backend. The header badge changes from "Offline engine" to "LLM connected".
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React app] -->|JWT| API[FastAPI]
+  API --> Q[Background job]
+  Q --> S1[Extract text] --> S2[Chunk and index] --> S3[Extract fields] --> S4[Summarize] --> S5[Insights] --> S6[Build report]
+  S3 & S4 & S5 --> R{AI router}
+  API -->|/api/qa| H[Hybrid search: BM25 + vectors, RRF] --> R
+  R -->|fast tier| F[Small model]
+  R -->|smart tier| M[Large model]
+  R -->|no key / budget spent / error| L[Offline engine]
+  R --> C[(Cache)]
+  R --> U[(Usage log)]
+  API --> DB[(SQLite or Postgres)]
+```
+
+Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## API overview
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/auth/login` | Get a JWT |
+| POST | `/api/documents` | Upload a file and start the workflow |
+| GET | `/api/documents` | Processing history |
+| GET | `/api/documents/{id}` | Document with live job status |
+| POST | `/api/documents/{id}/reprocess` | Run the workflow again |
+| DELETE | `/api/documents/{id}` | Delete a document, its chunks and report |
+| GET | `/api/jobs`, `/api/jobs/{id}` | Workflow runs and step status |
+| GET | `/api/reports/{id}` | Report with structured data |
+| GET | `/api/reports/{id}/download?format=md\|json` | Download the report |
+| POST | `/api/qa` | Ask a question, optionally scoped to `document_ids` |
+| GET | `/api/qa/history` | Past questions and answers |
+| GET | `/api/usage` | Tokens, cost, cache hits, budget and routing policy |
+
+## Tests
+
+```bash
+cd backend && pytest -q
+```
+
+23 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. CI runs the backend tests and the frontend build on every push.
+
+## Project structure
+
+```
+backend/
+  app/
+    main.py        API routes
+    pipeline.py    workflow steps and job tracking
+    llm.py         cost-aware AI router and OpenAI-compatible client
+    local_ai.py    offline engine for every AI task
+    retrieval.py   hybrid BM25 + vector search and snippets
+    ingestion.py   file validation, text extraction, chunking
+    report.py      Markdown report renderer
+    schemas.py     Pydantic contracts and structured-output schemas
+    security.py    JWT auth and rate limiting
+    db.py          database schema
+    config.py      settings from environment variables
+  tests/
+frontend/src/      React app (App.tsx, api.ts, styles.css)
+samples/           fictional demo documents
+scripts/           sample generator
+docs/              architecture, cost strategy, challenges, roadmap, screenshots
+```
+
+## Documentation
+
+- [Architecture and workflow](docs/ARCHITECTURE.md)
+- [Cost-aware AI strategy](docs/COST_STRATEGY.md)
+- [Challenges and solutions](docs/CHALLENGES.md)
+- [Production roadmap and estimate](docs/PRODUCTION_ROADMAP.md)
+- [Deployment guide](docs/DEPLOYMENT.md)
+- [Security and guardrails](SECURITY.md)
+- [Contributing guidelines](CONTRIBUTING.md)
+
+## Limitations
+
+- Scanned PDFs need OCR, which is not included yet (see the roadmap).
+- The offline engine is extractive: it selects sentences rather than writing new text. Connect an LLM for fluent summaries.
+- The in-memory cache and rate limiter are per process. Use Redis when running several instances.
+- Demo accounts come from an environment variable; production should use a real identity provider.
+
+## Author
+
+**Qasim Raza Malik**, AI and backend engineer. [GitHub](https://github.com/qasimrazamalik-coder) · [LinkedIn](https://linkedin.com/in/qasim-raza-malik)
+
+Licensed under the [MIT License](LICENSE).

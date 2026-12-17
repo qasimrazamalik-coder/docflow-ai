@@ -1,0 +1,21 @@
+services:
+  api:
+    build: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      DOCFLOW_CORS_ORIGINS: http://localhost:5173
+    ports: ["8000:8000"]
+    volumes: ["docflow-data:/app/data"]
+  web:
+    image: node:22-alpine
+    working_dir: /web
+    command: sh -c "npm ci && npm run build && npx vite preview --host 0.0.0.0 --port 5173"
+    environment:
+      VITE_API_URL: http://localhost:8000
+    ports: ["5173:5173"]
+    volumes: ["./frontend:/web"]
+    depends_on: [api]
+volumes:
+  docflow-data:

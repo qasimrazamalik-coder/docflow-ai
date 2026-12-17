@@ -1,0 +1,182 @@
+"""End-to-end API tests. They run fully offline using the local AI engine."""
+
+import io
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+_tmp = tempfile.mkdtemp(prefix="docflow-test-")
+os.environ.update(
+    DOCFLOW_DATA_DIR=_tmp,
+    DOCFLOW_LLM_PROVIDER="local",
+    DOCFLOW_JWT_SECRET="test-secret",
+    DOCFLOW_RATE_LIMIT_PER_MINUTE="1000",
+    DOCFLOW_LOGIN_ATTEMPTS_PER_MINUTE="1000",
+)
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import pytest  # noqa: E402
+from app.main import app  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+SAMPLES = ROOT / "samples"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def samples() -> None:
+    if not (SAMPLES / "northwind-invoice.pdf").exists():
+        import make_samples
+
+        SAMPLES.mkdir(exist_ok=True)
+        make_samples.invoice_pdf(SAMPLES / "northwind-invoice.pdf")
+        make_samples.contract_docx(SAMPLES / "master-services-agreement.docx")
+        make_samples.meeting_txt(SAMPLES / "q4-marketing-review-notes.txt")
+
+
+@pytest.fixture(scope="session")
+def client() -> TestClient:
+    return TestClient(app)
+
+
+def auth(client: TestClient, email: str = "demo@docflow.ai", password: str = "demo12345") -> dict[str, str]:
+    response = client.post("/api/auth/login", json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def upload(client: TestClient, headers: dict, name: str) -> dict:
+    data = (SAMPLES / name).read_bytes()
+    response = client.post("/api/documents", headers=headers, files={"file": (name, data)})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_health(client):
+    body = client.get("/api/health").json()
+    assert body["status"] == "ok" and body["llm_provider"] == "local"
+
+
+def test_login_rejects_bad_password(client):
+    assert client.post("/api/auth/login", json={"email": "demo@docflow.ai", "password": "wrong"}).status_code == 401
+
+
+def test_endpoints_require_auth(client):
+    assert client.get("/api/documents").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "name,expected_type",
+    [
+        ("northwind-invoice.pdf", "invoice"),
+        ("master-services-agreement.docx", "contract"),
+        ("q4-marketing-review-notes.txt", "meeting_notes"),
+    ],
+)
+def test_pipeline_produces_report(client, name, expected_type):
+    headers = auth(client)
+    doc = upload(client, headers, name)
+    # TestClient runs background tasks before returning, so the job is finished here.
+    detail = client.get(f"/api/documents/{doc['id']}", headers=headers).json()
+    job = detail["latest_job"]
+    assert job["status"] == "completed", job
+    assert all(step["status"] == "completed" for step in job["steps"])
+    report = client.get(f"/api/reports/{detail['report_id']}", headers=headers).json()
+    assert report["document_type"] == expected_type
+    assert report["summary"]
+    assert "## Executive summary" in report["markdown"]
+    fields = report["structured"]["fields"]
+    if expected_type == "invoice":
+        assert any("7,506.00" in a["value"] for a in fields["amounts"])
+        assert "31 December 2026" in fields["dates"]
+        assert detail["page_count"] == 2
+
+
+def test_qa_returns_cited_answer(client):
+    headers = auth(client)
+    response = client.post(
+        "/api/qa", headers=headers, json={"question": "What is the total amount due on the invoice?"}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["citations"], body
+    assert any("7,506.00" in c["snippet"] for c in body["citations"])
+    assert "[1]" in body["answer"] or "[" in body["answer"]
+    assert body["citations"][0]["filename"] == "northwind-invoice.pdf"
+
+
+def test_qa_can_be_scoped_to_one_document(client):
+    headers = auth(client)
+    docs = client.get("/api/documents", headers=headers).json()
+    contract = next(d for d in docs if d["filename"] == "master-services-agreement.docx")
+    body = client.post(
+        "/api/qa",
+        headers=headers,
+        json={"question": "How much notice is needed to stop renewal?", "document_ids": [contract["id"]]},
+    ).json()
+    assert {c["filename"] for c in body["citations"]} == {"master-services-agreement.docx"}
+    assert any("60 days" in c["snippet"] for c in body["citations"])
+
+
+def test_repeated_question_is_cached(client):
+    headers = auth(client)
+    question = {"question": "When is the next meeting?"}
+    client.post("/api/qa", headers=headers, json=question)
+    second = client.post("/api/qa", headers=headers, json=question).json()
+    assert second["cached"] is True
+
+
+def test_users_cannot_see_each_others_documents(client):
+    admin_docs = client.get("/api/documents", headers=auth(client)).json()
+    viewer = auth(client, "viewer@docflow.ai", "viewer12345")
+    assert client.get("/api/documents", headers=viewer).json() == []
+    assert client.get(f"/api/documents/{admin_docs[0]['id']}", headers=viewer).status_code == 404
+    assert client.get(f"/api/reports/{admin_docs[0]['report_id']}", headers=viewer).status_code == 404
+
+
+def test_rejects_disguised_and_unsupported_files(client):
+    headers = auth(client)
+    fake_pdf = client.post("/api/documents", headers=headers, files={"file": ("x.pdf", b"not a pdf at all")})
+    assert fake_pdf.status_code == 415
+    exe = client.post("/api/documents", headers=headers, files={"file": ("run.exe", b"MZ....")})
+    assert exe.status_code == 415
+
+
+def test_unreadable_pdf_fails_gracefully(client):
+    headers = auth(client)
+    broken = b"%PDF-1.4\n%garbage that is not a real pdf body"
+    doc = client.post("/api/documents", headers=headers, files={"file": ("broken.pdf", broken)}).json()
+    detail = client.get(f"/api/documents/{doc['id']}", headers=headers).json()
+    assert detail["status"] == "failed"
+    assert detail["latest_job"]["error"]
+
+
+def test_report_downloads(client):
+    headers = auth(client)
+    docs = client.get("/api/documents", headers=headers).json()
+    report_id = next(d["report_id"] for d in docs if d["report_id"])
+    md = client.get(f"/api/reports/{report_id}/download?format=md", headers=headers)
+    assert md.status_code == 200 and md.text.startswith("# Document Report")
+    js = client.get(f"/api/reports/{report_id}/download?format=json", headers=headers)
+    assert js.status_code == 200 and "fields" in js.json()
+
+
+def test_usage_dashboard(client):
+    body = client.get("/api/usage", headers=auth(client)).json()
+    assert body["totals"]["calls"] > 0
+    assert body["totals"]["cache_hits"] >= 1
+    assert body["budget"]["daily_token_budget"] > 0
+
+
+def test_delete_document(client):
+    headers = auth(client)
+    doc = upload(client, headers, "q4-marketing-review-notes.txt")
+    assert client.delete(f"/api/documents/{doc['id']}", headers=headers).status_code == 204
+    assert client.get(f"/api/documents/{doc['id']}", headers=headers).status_code == 404
+
+
+def test_upload_size_limit(client):
+    headers = auth(client)
+    big = io.BytesIO(b"a" * (16 * 1024 * 1024))
+    assert client.post("/api/documents", headers=headers, files={"file": ("big.txt", big)}).status_code == 413
