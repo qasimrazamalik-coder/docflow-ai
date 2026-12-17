@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     chunk_size: int = 1000
     chunk_overlap: int = 150
     retrieval_k: int = 6
+    embedder: str = "hashed"  # "hashed" (no download) or "fastembed" (neural; see requirements-fastembed.txt)
+    fastembed_model: str = "BAAI/bge-small-en-v1.5"
 
     # LLM provider: "local" (offline, no API calls) or "openai_compatible"
     # openai_compatible works with Groq, Gemini (OpenAI endpoint), OpenRouter, Ollama and OpenAI.
@@ -85,6 +87,8 @@ class Settings(BaseSettings):
             raise RuntimeError("DOCFLOW_JWT_SECRET must be set in production.")
         if self.llm_provider == "openai_compatible" and not self.llm_api_key and "localhost" not in self.llm_base_url:
             raise RuntimeError("DOCFLOW_LLM_API_KEY is required when DOCFLOW_LLM_PROVIDER=openai_compatible.")
+        if self.embedder not in {"hashed", "fastembed"}:
+            raise RuntimeError("DOCFLOW_EMBEDDER must be 'hashed' or 'fastembed'.")
         if self.chunk_size <= self.chunk_overlap:
             raise RuntimeError("DOCFLOW_CHUNK_SIZE must be greater than DOCFLOW_CHUNK_OVERLAP.")
 

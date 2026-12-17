@@ -9,6 +9,8 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+import threading
+from functools import lru_cache
 from typing import Protocol
 
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'-][a-z0-9]+)*")
@@ -55,6 +57,41 @@ class HashedEmbedder:
             vector[bucket] += sign * weight
         norm = math.sqrt(sum(v * v for v in vector)) or 1.0
         return [round(v / norm, 6) for v in vector]
+
+
+class FastEmbedEmbedder:
+    """Neural embeddings (BAAI/bge-small-en-v1.5 by default) via ONNX Runtime. Optional dependency:
+    pip install -r requirements-fastembed.txt. The model (~130 MB) downloads on first use to FASTEMBED_CACHE_PATH."""
+
+    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5") -> None:
+        from fastembed import TextEmbedding  # imported lazily so the default install stays light
+
+        self._model = TextEmbedding(model_name=model_name)
+        self.dimensions = len(next(iter(self._model.embed(["dimension probe"]))))
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[round(float(x), 6) for x in v] for v in self._model.embed(texts)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return [round(float(x), 6) for x in next(iter(self._model.query_embed([text])))]
+
+
+_embedder_lock = threading.Lock()
+
+
+def get_embedder(name: str = "hashed", model_name: str = "BAAI/bge-small-en-v1.5") -> Embedder:
+    """One shared instance per (name, model); the lock stops concurrent first calls loading the model twice."""
+    with _embedder_lock:
+        return _build_embedder(name, model_name)
+
+
+@lru_cache
+def _build_embedder(name: str, model_name: str) -> Embedder:
+    if name == "fastembed":
+        return FastEmbedEmbedder(model_name)
+    if name != "hashed":
+        raise ValueError(f"Unknown embedder {name!r}; use 'hashed' or 'fastembed'.")
+    return HashedEmbedder()
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -107,8 +144,12 @@ def hybrid_search(query: str, chunks: list[IndexedChunk], embedder: Embedder, k:
         return []
     query_terms = tokenize(query)
     bm25 = bm25_scores(query_terms, [tokenize(c.text) for c in chunks])
-    qvec = embedder.embed([query])[0]
-    vec = [cosine(qvec, c.embedding) for c in chunks]
+    embed_query = getattr(embedder, "embed_query", None)
+    qvec = embed_query(query) if embed_query else embedder.embed([query])[0]
+    # Chunks indexed with a different embedder (after switching DOCFLOW_EMBEDDER) fall back to keyword-only ranking
+    # until the document is reprocessed. Only the vector size is compared: after switching between two models of the
+    # same size, reprocess documents.
+    vec = [cosine(qvec, c.embedding) if len(c.embedding) == len(qvec) else 0.0 for c in chunks]
 
     bm25_order = [i for i in sorted(range(len(chunks)), key=lambda i: -bm25[i]) if bm25[i] > 0]
     vec_order = [i for i in sorted(range(len(chunks)), key=lambda i: -vec[i]) if vec[i] > 0.05]

@@ -1,6 +1,6 @@
 # PLAN.md: remaining work
 
-Status: the MVP is built and tested offline (41 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
+Status: the MVP is built and tested offline (47 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
 
 ## Phase 1: Local run and GitHub (about 30 min)
 - [x] Unzip into a folder, `git init`, first commit.
@@ -23,12 +23,12 @@ Status: the MVP is built and tested offline (41 tests passing, frontend builds, 
 - [ ] Add the live demo link and demo login to the README.
 
 ## Phase 4: Strong extras (optional, 0.5-1 day)
-- [ ] Neural embeddings: add a `FastEmbedEmbedder` (bge-small) behind the `Embedder` protocol in `retrieval.py`, selected by env var; keep `HashedEmbedder` as the default for tests.
-- [ ] Retrieval evaluation: `scripts/eval_rag.py` with about 15 question/expected-passage pairs over `samples/`; report hit@3 and MRR in the README.
-- [ ] Supabase Postgres via `DOCFLOW_DATABASE_URL` (add `psycopg[binary]` to requirements).
-- [ ] PDF export of reports.
+- [x] Neural embeddings: add a `FastEmbedEmbedder` (bge-small) behind the `Embedder` protocol in `retrieval.py`, selected by env var; keep `HashedEmbedder` as the default for tests.
+- [x] Retrieval evaluation: `scripts/eval_rag.py` with about 15 question/expected-passage pairs over `samples/`; report hit@3 and MRR in the README.
+- [x] Supabase Postgres via `DOCFLOW_DATABASE_URL` (add `psycopg[binary]` to requirements).
+- [x] PDF export of reports.
 
 ## Phase 5: Submission (about 1 h)
 - [ ] Record a 2-minute demo video: upload, live steps, report, structured data, cited Q&A, usage page.
-- [ ] Final review: run a security review skill or agent, `pytest -q`, `npm run build`.
+- [x] Final review: run a security review skill or agent, `pytest -q`, `npm run build`.
 - [ ] Reply to Smart AI Marketing Lab with the repo link, live demo, video and docs links.

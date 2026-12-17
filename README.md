@@ -16,9 +16,9 @@ Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for sea
 |---|---|
 | **Document processing** | PDF (per page), DOCX (paragraphs and tables) and TXT. Files are checked by content, not only by extension, and stored under generated names. |
 | **AI analysis** | Structured extraction validated against a Pydantic schema, an executive summary, and recommendations with open questions. |
-| **RAG with sources** | Hybrid retrieval (BM25 keyword scoring + vector similarity, merged with Reciprocal Rank Fusion). Answers cite numbered passages with file name, page, chunk and a highlighted snippet. Questions can be scoped to selected documents. |
+| **RAG with sources** | Hybrid retrieval (BM25 keyword scoring + vector similarity, merged with Reciprocal Rank Fusion). Answers cite numbered passages with file name, page, chunk and a highlighted snippet. Questions can be scoped to selected documents. Offline answers say so when the documents do not cover a question. Measured with a retrieval evaluation (see below). |
 | **Workflow automation** | A six-step pipeline (extract, index, extract fields, summarize, insights, report) runs in the background. Each step's status, timing and detail is stored and shown live in the UI. |
-| **Business reports** | Markdown report with summary, key points, parties, dates, amounts, action items, risks and recommendations. Download as `.md` or `.json`. |
+| **Business reports** | Markdown report with summary, key points, parties, dates, amounts, action items, risks and recommendations. Download as PDF, `.md` or `.json`. |
 | **Cost-aware AI** | Task-based model tiers, input trimming, prompt caching, a per-user daily token budget with automatic downgrade, JSON validation with one retry, and an offline fallback. A usage page shows calls, tokens, cache hits and estimated cost. See [docs/COST_STRATEGY.md](docs/COST_STRATEGY.md). |
 | **Processing history** | Every document, job, report and question is stored per user. Reprocess or delete documents from the UI. |
 | **Security** | JWT auth, per-user data isolation, rate limiting, upload size and type checks, prompt-injection guard, secrets only from environment variables. See [SECURITY.md](SECURITY.md). |
@@ -28,7 +28,8 @@ Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for sea
 
 - **Frontend:** React 18, TypeScript, Vite. Markdown rendering is sanitized with DOMPurify.
 - **Backend:** Python, FastAPI, Pydantic v2, SQLAlchemy Core.
-- **Storage:** SQLite by default; Postgres (for example Supabase) through one environment variable.
+- **Storage:** SQLite by default; Postgres (for example Supabase) through `DOCFLOW_DATABASE_URL=postgresql+psycopg://...`. CI runs the full test suite on Postgres 16 too.
+- **Embeddings:** a hashed bag-of-words model by default (no download); set `DOCFLOW_EMBEDDER=fastembed` for neural `BAAI/bge-small-en-v1.5` embeddings (`pip install -r requirements-fastembed.txt`).
 - **AI:** any OpenAI-compatible endpoint (Groq, Gemini, OpenRouter, Ollama, OpenAI) through a small `httpx` client, with no vendor SDK lock-in.
 - **Ops:** Docker, Docker Compose, GitHub Actions CI, Render blueprint (API) and Vercel config (frontend).
 
@@ -95,7 +96,7 @@ Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | DELETE | `/api/documents/{id}` | Delete a document, its chunks and report |
 | GET | `/api/jobs`, `/api/jobs/{id}` | Workflow runs and step status |
 | GET | `/api/reports/{id}` | Report with structured data |
-| GET | `/api/reports/{id}/download?format=md\|json` | Download the report |
+| GET | `/api/reports/{id}/download?format=pdf\|md\|json` | Download the report |
 | POST | `/api/qa` | Ask a question, optionally scoped to `document_ids` |
 | GET | `/api/qa/history` | Past questions and answers |
 | GET | `/api/usage` | Tokens, cost, cache hits, budget and routing policy |
@@ -106,7 +107,24 @@ Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 cd backend && pytest -q
 ```
 
-41 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight. CI runs the backend tests and the frontend build on every push.
+47 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads (PDF, Markdown, JSON), retrieval quality, offline answers that refuse unrelated questions, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight. CI runs the backend tests on SQLite and on Postgres, and the frontend build, on every push.
+
+### Retrieval evaluation
+
+`scripts/eval_rag.py` asks 16 questions over the three samples (indexed together, so retrieval must also pick the right document) and checks whether the chunk holding the expected passage comes back.
+
+| Embedder | Chunk size | hit@3 | MRR |
+|---|---|---|---|
+| hashed (default) | 1000 | 1.00 | 0.969 |
+| hashed (default) | 300 | 1.00 | 0.927 |
+| fastembed `bge-small-en-v1.5` | 1000 | 1.00 | 0.969 |
+| fastembed `bge-small-en-v1.5` | 300 | 1.00 | 0.969 |
+
+```bash
+python scripts/eval_rag.py --chunk-size 300 --overlap 50 [--embedder fastembed]
+```
+
+The sample set is small, so treat these as a regression check rather than a benchmark. A test keeps hit@3 ≥ 0.9 and MRR ≥ 0.8.
 
 ## Project structure
 
@@ -119,7 +137,7 @@ backend/
     local_ai.py    offline engine for every AI task
     retrieval.py   hybrid BM25 + vector search and snippets
     ingestion.py   file validation, text extraction, chunking
-    report.py      Markdown report renderer
+    report.py      Markdown and PDF report renderers
     schemas.py     Pydantic contracts and structured-output schemas
     security.py    JWT auth and rate limiting
     db.py          database schema
@@ -127,7 +145,7 @@ backend/
   tests/
 frontend/src/      React app (App.tsx, api.ts, styles.css)
 samples/           fictional demo documents
-scripts/           sample generator
+scripts/           sample generator, retrieval evaluation
 docs/              architecture, cost strategy, challenges, roadmap, screenshots
 ```
 

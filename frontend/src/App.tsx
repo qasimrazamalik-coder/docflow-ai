@@ -315,7 +315,8 @@ function DocumentDetail({ doc, refresh, onDeleted }: { doc: Doc; refresh: () => 
         <div className="actions">
           {report && (
             <>
-              <button className="ghost" onClick={() => api.downloadReport(report.id, "md", doc.filename)}>Download .md</button>
+              <button className="ghost" onClick={() => api.downloadReport(report.id, "pdf", doc.filename)}>Download PDF</button>
+              <button className="ghost" onClick={() => api.downloadReport(report.id, "md", doc.filename)}>.md</button>
               <button className="ghost" onClick={() => api.downloadReport(report.id, "json", doc.filename)}>.json</button>
             </>
           )}

@@ -17,7 +17,7 @@ from .db import chunks, documents, get_engine, jobs, reports
 from .ingestion import IngestionError, chunk_pages, extract_text
 from .llm import AIRouter
 from .report import render_markdown
-from .retrieval import HashedEmbedder
+from .retrieval import get_embedder
 from .schemas import ExtractedInfo, Insights
 
 log = logging.getLogger("docflow.pipeline")
@@ -69,7 +69,6 @@ def run_pipeline(
     job_id: str, document_id: str, owner: str, file_path: Path, settings: Settings, router: AIRouter
 ) -> None:
     tracker = JobTracker(job_id)
-    embedder = HashedEmbedder()
     state: dict = {}
 
     with get_engine().connect() as conn:
@@ -90,6 +89,8 @@ def run_pipeline(
 
     def do_index() -> str:
         pieces = chunk_pages(state["pages"], settings.chunk_size, settings.chunk_overlap)
+        # Built inside the step so a missing optional dependency or failed model download marks the job failed.
+        embedder = get_embedder(settings.embedder, settings.fastembed_model)
         vectors = embedder.embed([p.text for p in pieces])
         with get_engine().begin() as conn:
             conn.execute(delete(chunks).where(chunks.c.document_id == document_id))

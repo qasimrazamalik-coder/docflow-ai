@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from sqlalchemy import case, delete, desc, func, insert, select
 
 from . import llm_settings, local_ai
@@ -18,11 +18,14 @@ from .db import chunks, documents, get_engine, jobs, qa_history, reports, usage_
 from .ingestion import IngestionError, detect_type, safe_filename
 from .llm import AIRouter, OpenAICompatibleClient, ProviderError
 from .pipeline import initial_steps, run_pipeline
-from .retrieval import HashedEmbedder, IndexedChunk, best_snippet, hybrid_search
+from .report import render_pdf
+from .retrieval import IndexedChunk, best_snippet, get_embedder, hybrid_search
 from .schemas import (
     AnswerResponse,
     Citation,
     DocumentOut,
+    ExtractedInfo,
+    Insights,
     JobOut,
     LLMSettingsIn,
     LoginRequest,
@@ -381,10 +384,21 @@ def get_report(report_id: str, user: CurrentUser) -> ReportOut:
 
 
 @app.get("/api/reports/{report_id}/download", tags=["reports"])
-def download_report(report_id: str, user: CurrentUser, format: Literal["md", "json"] = "md"):
+def download_report(report_id: str, user: CurrentUser, format: Literal["md", "json", "pdf"] = "md"):
     with get_engine().connect() as conn:
         row = _report_row(conn, report_id, user["email"])
     stem = row["filename"].rsplit(".", 1)[0]
+    if format == "pdf":
+        structured = row["structured"] or {}
+        pdf = render_pdf(
+            row["filename"],
+            ExtractedInfo.model_validate(structured.get("fields") or {}),
+            row["summary"] or "",
+            Insights.model_validate(structured.get("insights") or {}),
+            row["created_at"],
+        )
+        disposition = f'attachment; filename="{stem}-report.pdf"'
+        return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": disposition})
     if format == "json":
         payload = {
             "document": row["filename"],
@@ -430,7 +444,8 @@ def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: 
         )
         for r in rows
     ]
-    hits = hybrid_search(body.question, indexed, HashedEmbedder(), k=cfg.retrieval_k)
+    embedder = get_embedder(cfg.embedder, cfg.fastembed_model)
+    hits = hybrid_search(body.question, indexed, embedder, k=cfg.retrieval_k)
     citations = [
         Citation(
             ref=i + 1,

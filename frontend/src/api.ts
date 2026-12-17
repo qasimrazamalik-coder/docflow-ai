@@ -100,7 +100,7 @@ export const api = {
   reprocess: (id: string) => request<Job>(`/api/documents/${id}/reprocess`, { method: "POST" }),
   remove: (id: string) => request<void>(`/api/documents/${id}`, { method: "DELETE" }),
   report: (id: string) => request<Report>(`/api/reports/${id}`),
-  downloadReport: async (id: string, format: "md" | "json", filename: string) => {
+  downloadReport: async (id: string, format: "md" | "json" | "pdf", filename: string) => {
     const token = session.get();
     const response = await fetch(`${BASE}/api/reports/${id}/download?format=${format}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!response.ok) throw new ApiError(response.status, "Download failed");

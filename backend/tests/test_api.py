@@ -160,6 +160,32 @@ def test_report_downloads(client):
     assert md.status_code == 200 and md.text.startswith("# Document Report")
     js = client.get(f"/api/reports/{report_id}/download?format=json", headers=headers)
     assert js.status_code == 200 and "fields" in js.json()
+    pdf = client.get(f"/api/reports/{report_id}/download?format=pdf", headers=headers)
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert "-report.pdf" in pdf.headers["content-disposition"]
+
+
+def test_pdf_escapes_markup_from_documents():
+    from datetime import datetime, timezone
+
+    from app.report import render_pdf
+    from app.schemas import ExtractedInfo, Insights
+
+    info = ExtractedInfo(document_type="other", title="<b>Bold & <font size=90>huge</font>", key_points=["a < b"])
+    pdf = render_pdf("x.txt", info, "Summary with <para> tag & ampersand.", Insights(), datetime.now(timezone.utc))
+    assert pdf.startswith(b"%PDF")
+
+
+def test_pdf_survives_huge_amount_cells_from_model_output():
+    from datetime import datetime
+
+    from app.report import render_pdf
+    from app.schemas import Amount, ExtractedInfo, Insights
+
+    info = ExtractedInfo(amounts=[Amount(value="$1" * 5000, context="word " * 8000)])
+    assert len(info.amounts[0].context) <= 400
+    assert render_pdf("x.txt", info, "s", Insights(), datetime(2026, 1, 1)).startswith(b"%PDF")
 
 
 def test_usage_dashboard(client):

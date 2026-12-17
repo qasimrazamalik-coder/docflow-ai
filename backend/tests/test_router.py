@@ -86,3 +86,21 @@ def test_hybrid_search_ranks_relevant_chunk_first():
     ]
     hits = hybrid_search("how much notice to terminate", chunks, embedder, k=2)
     assert hits[0].chunk.text.startswith("Termination")
+
+
+def test_retrieval_quality_on_samples():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    import eval_rag
+
+    result = eval_rag.evaluate("hashed", chunk_size=300, overlap=50)
+    assert result["hit@3"] >= 0.9 and result["mrr"] >= 0.8, result
+
+
+def test_mismatched_embeddings_fall_back_to_keywords():
+    old = IndexedChunk("a:0", "a", "a.txt", 0, None, "late fee of 1.5% per month", [0.1] * 384)
+    other = IndexedChunk("b:0", "b", "b.txt", 0, None, "liability cap", [0.1] * 384)
+    hits = hybrid_search("late fee", [old, other], HashedEmbedder(), k=2)
+    assert hits and hits[0].chunk.id == "a:0" and hits[0].vector_rank is None

@@ -14,6 +14,11 @@ class Amount(BaseModel):
     value: str = Field(description="Amount as written, e.g. '$12,500.00'")
     context: str = Field(default="", description="What the amount refers to")
 
+    @field_validator("value", "context")
+    @classmethod
+    def _trim(cls, v: str) -> str:
+        return " ".join(str(v).split())[:400]  # model output can be any length; reports need bounded cells
+
 
 class ExtractedInfo(BaseModel):
     """Structured fields pulled from one document."""

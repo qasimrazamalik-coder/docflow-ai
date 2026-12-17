@@ -1,0 +1,3 @@
+-r requirements.txt
+# Optional neural embeddings (DOCFLOW_EMBEDDER=fastembed). Adds ONNX Runtime and a ~130 MB model download.
+fastembed==0.10.0
