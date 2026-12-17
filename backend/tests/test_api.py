@@ -180,3 +180,36 @@ def test_upload_size_limit(client):
     headers = auth(client)
     big = io.BytesIO(b"a" * (16 * 1024 * 1024))
     assert client.post("/api/documents", headers=headers, files={"file": ("big.txt", big)}).status_code == 413
+
+
+def test_offline_answer_says_when_documents_do_not_answer():
+    from app import local_ai
+
+    notes = (SAMPLES / "q4-marketing-review-notes.txt").read_text()
+    reply = local_ai.answer("What is the CEO's favourite football team?", [notes])
+    assert "not" in reply.lower() and "[1]" not in reply
+
+
+def test_offline_answer_uses_section_headings_and_word_stems():
+    from app import local_ai
+
+    notes = (SAMPLES / "q4-marketing-review-notes.txt").read_text()
+    reply = local_ai.answer("What action items came out of the Q4 marketing review?", [notes])
+    assert "automate the weekly performance report" in reply and "Priya" in reply
+
+    contract = (
+        "Master Services Agreement\n2. Fees and payment\nInvoices are payable within 30 days.\n"
+        "3. Term and termination\nThe agreement runs for twelve months from 5 November 2026.\n"
+        "Either party may terminate for material breach that is not cured within 15 days of notice.\n"
+        "4. Liability\nThe Provider's total liability is limited to the fees paid in the previous three months."
+    )
+    reply = local_ai.answer("What are the termination terms in the services agreement?", [contract])
+    assert "terminate for material breach" in reply and "liability" not in reply.lower()
+
+    invoice = (
+        "INVOICE\nPayment due: 31 December 2026\nDescription of services:\nDashboard setup - $4,800.00\n"
+        "Subtotal: $6,950.00\nTotal amount due: $7,506.00\n"
+        "Questions about this invoice should be sent to billing@northwind-analytics.example."
+    )
+    first = local_ai.answer("What is the total amount due on the Northwind invoice?", [invoice]).split("\n")[2]
+    assert "Total amount due: $7,506.00" in first and "Description of services" not in first
