@@ -1,6 +1,23 @@
 # Deployment Guide
 
-The free setup is the API on a **Hugging Face Docker Space** (no card needed) or **Render** (asks for a card to verify), and the frontend on **Vercel**. Any Docker host works for the API.
+The live demo runs fully on free tiers: the API and the frontend on **Vercel**, the database on **Supabase** (section A). Alternatives for the API: a **Hugging Face Docker Space** (needs a PRO account) or **Render** (asks for a card to verify). Any Docker host works.
+
+## A. Vercel + Supabase (used for the live demo)
+
+1. **Database.** Create a Supabase project and run `deploy/supabase/schema.sql` in its SQL editor. It creates the tables, enables row-level security and revokes the `anon` and `authenticated` roles, so the tables are not reachable through Supabase's public REST API; only the backend's own connection can use them.
+2. **Connection string.** In Supabase, click **Connect** and copy the **Transaction pooler** URI (port 6543). Change `postgresql://` to `postgresql+psycopg://` and put in the database password (URL-encoded). `db.py` disables psycopg prepared statements for this pooler.
+3. **API project.** In Vercel, import the repository with root directory `backend`. Vercel detects FastAPI from `app/main.py`. `backend/vercel.json` pins the region; pick the one closest to your database.
+4. **API environment variables** (Production and Preview):
+   - plain: `DOCFLOW_ENVIRONMENT=production`, `DOCFLOW_DATA_DIR=/tmp/docflow`, `DOCFLOW_INLINE_PIPELINE=true`, `DOCFLOW_LLM_PROVIDER=local`
+   - sensitive: `DOCFLOW_DATABASE_URL`, `DOCFLOW_JWT_SECRET`, `DOCFLOW_DEMO_USERS`, `DOCFLOW_LLM_SETTINGS_EDITORS`
+
+   `DOCFLOW_INLINE_PIPELINE=true` runs the workflow inside the upload request, because a serverless function may stop once its response is sent. Uploaded files are stored in the database, not on disk.
+
+   Enter secret values in each variable's **Value** box. Pasting a whole `.env` block into the Key box parses it like a `.env` file, so an unquoted `#` in a password starts a comment and cuts the value.
+5. **Frontend project.** Import the same repository again with root directory `frontend`. `frontend/vercel.json` proxies `/api/*` to the API project's URL (edit it for your deployment), so the browser stays on one origin and no CORS or `VITE_API_URL` is needed.
+6. Check `https://<api>.vercel.app/api/health`. It reads saved settings from the database, so a 200 also confirms the database connection.
+
+To use a real model later, sign in with an address listed in `DOCFLOW_LLM_SETTINGS_EDITORS` and paste the key in **AI settings**. It is stored encrypted in the database.
 
 ## 0. API on Hugging Face Spaces (free, no card)
 

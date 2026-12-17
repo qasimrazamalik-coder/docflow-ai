@@ -2,6 +2,8 @@
 
 **AI-powered business document processing, retrieval-augmented Q&A and automated report generation.**
 
+**Live demo:** https://docflow-web-rho.vercel.app. Sign in as `reviewer@docflow.ai` (the password is sent with the submission). The live site runs on Vercel with a Supabase Postgres database and the offline engine, so it needs no API key.
+
 Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for search, pulls out structured business data (parties, dates, amounts, action items, risks), writes an executive summary, and produces a downloadable business report. You can then ask questions across your documents and get answers that cite the exact passages they come from. Every AI call goes through a cost-aware router that picks the cheapest suitable model, caches repeats and enforces a daily token budget.
 
 ![Report view](docs/screenshots/02-report.png)
@@ -31,7 +33,7 @@ Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for sea
 - **Storage:** SQLite by default; Postgres (for example Supabase) through `DOCFLOW_DATABASE_URL=postgresql+psycopg://...`. CI runs the full test suite on Postgres 16 too.
 - **Embeddings:** a hashed bag-of-words model by default (no download); set `DOCFLOW_EMBEDDER=fastembed` for neural `BAAI/bge-small-en-v1.5` embeddings (`pip install -r requirements-fastembed.txt`).
 - **AI:** any OpenAI-compatible endpoint (Groq, Gemini, OpenRouter, Ollama, OpenAI) through a small `httpx` client, with no vendor SDK lock-in.
-- **Ops:** Docker, Docker Compose, GitHub Actions CI, a Hugging Face Spaces deploy script and a Render blueprint (API), and Vercel config (frontend).
+- **Ops:** Docker, Docker Compose, GitHub Actions CI, Vercel (API as a Python function, frontend as a static site) with Supabase Postgres; a Render blueprint and a Hugging Face Spaces script are kept as alternatives.
 
 ## Quick start
 
@@ -107,7 +109,7 @@ Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 cd backend && pytest -q
 ```
 
-48 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads (PDF, Markdown, JSON), retrieval quality, offline answers that refuse unrelated questions, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight. CI runs the backend tests on SQLite and on Postgres, and the frontend build, on every push.
+51 tests cover the full pipeline for all three file types, cited Q&A, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads (PDF, Markdown, JSON), retrieval quality, offline answers that refuse unrelated questions, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, fallback on provider errors, budget exhaustion, cache hits and input trimming. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight. CI runs the backend tests on SQLite and on Postgres, and the frontend build, on every push.
 
 ### Retrieval evaluation
 

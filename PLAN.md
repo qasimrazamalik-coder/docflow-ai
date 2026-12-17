@@ -1,6 +1,6 @@
 # PLAN.md: remaining work
 
-Status: the MVP is built and tested offline (48 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
+Status: the MVP is built and tested offline (51 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
 
 ## Phase 1: Local run and GitHub (about 30 min)
 - [x] Unzip into a folder, `git init`, first commit.
@@ -17,10 +17,10 @@ Status: the MVP is built and tested offline (48 tests passing, frontend builds, 
 - [ ] Check the Usage page shows real tokens, cost and a cache hit.
 
 ## Phase 3: Deploy (about 1 h)
-- [ ] API on a Hugging Face Docker Space via `scripts/deploy_hf_space.py` (Render needs a card; `render.yaml` still works). Set new demo passwords, the CORS origin and `DOCFLOW_LLM_SETTINGS_EDITORS` (your private admin email only). See `docs/DEPLOYMENT.md`.
-- [ ] Frontend on Vercel, root `frontend`, `VITE_API_URL` set to the API URL.
-- [ ] Smoke test the live site: login, upload, report, Q&A, usage.
-- [ ] Add the live demo link and demo login to the README.
+- [x] API on Vercel (project `docflow-api`, root `backend`, region `arn1`) with Supabase Postgres. New demo passwords and `DOCFLOW_LLM_SETTINGS_EDITORS` set as Vercel secrets. See `docs/DEPLOYMENT.md`. (Hugging Face Docker Spaces need PRO; Render needs a card.)
+- [x] Frontend on Vercel (project `docflow-web`, root `frontend`); `/api` is proxied to the API project, so no CORS setup.
+- [x] Smoke test the live site: login, upload, report, PDF download, Q&A, usage.
+- [x] Add the live demo link and demo login to the README.
 
 ## Phase 4: Strong extras (optional, 0.5-1 day)
 - [x] Neural embeddings: add a `FastEmbedEmbedder` (bge-small) behind the `Embedder` protocol in `retrieval.py`, selected by env var; keep `HashedEmbedder` as the default for tests.
