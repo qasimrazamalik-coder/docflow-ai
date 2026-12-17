@@ -239,3 +239,34 @@ def test_offline_answer_uses_section_headings_and_word_stems():
     )
     first = local_ai.answer("What is the total amount due on the Northwind invoice?", [invoice]).split("\n")[2]
     assert "Total amount due: $7,506.00" in first and "Description of services" not in first
+
+
+def test_uploads_are_kept_in_the_database_not_on_disk(client):
+    from app.config import get_settings
+    from app.db import document_files, get_engine
+    from sqlalchemy import select
+
+    headers = auth(client)
+    data = (SAMPLES / "q4-marketing-review-notes.txt").read_bytes()
+    doc = client.post("/api/documents", headers=headers, files={"file": ("disk-check.txt", data)}).json()
+    with get_engine().connect() as conn:
+        stored = conn.execute(select(document_files.c.content).where(document_files.c.document_id == doc["id"]))
+        assert stored.scalar_one() == data
+    assert not list(get_settings().upload_dir.glob(f"{doc['id']}*"))  # serverless hosts have no shared disk
+    assert client.post(f"/api/documents/{doc['id']}/reprocess", headers=headers).status_code == 200
+    assert client.delete(f"/api/documents/{doc['id']}", headers=headers).status_code == 204
+    with get_engine().connect() as conn:
+        assert conn.execute(select(document_files).where(document_files.c.document_id == doc["id"])).first() is None
+
+
+def test_inline_pipeline_finishes_before_the_upload_returns(client):
+    from app.config import get_settings
+
+    cfg = get_settings()
+    cfg.inline_pipeline = True
+    try:
+        data = (SAMPLES / "q4-marketing-review-notes.txt").read_bytes()
+        doc = client.post("/api/documents", headers=auth(client), files={"file": ("inline.txt", data)}).json()
+        assert doc["status"] == "ready", doc
+    finally:
+        cfg.inline_pipeline = False

@@ -7,13 +7,12 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
-from pathlib import Path
 
 from sqlalchemy import delete, insert, select, update
 
 from . import local_ai
 from .config import Settings
-from .db import chunks, documents, get_engine, jobs, reports
+from .db import chunks, document_files, documents, get_engine, jobs, reports
 from .ingestion import IngestionError, chunk_pages, extract_text
 from .llm import AIRouter
 from .report import render_markdown
@@ -66,7 +65,7 @@ class JobTracker:
 
 
 def run_pipeline(
-    job_id: str, document_id: str, owner: str, file_path: Path, settings: Settings, router: AIRouter
+    job_id: str, document_id: str, owner: str, settings: Settings, router: AIRouter
 ) -> None:
     tracker = JobTracker(job_id)
     state: dict = {}
@@ -75,7 +74,13 @@ def run_pipeline(
         doc = conn.execute(select(documents).where(documents.c.id == document_id)).mappings().one()
 
     def do_extract() -> str:
-        extracted = extract_text(doc["file_type"], file_path.read_bytes())
+        with get_engine().connect() as conn:
+            data = conn.execute(
+                select(document_files.c.content).where(
+                    document_files.c.document_id == document_id, document_files.c.owner == owner
+                )
+            ).scalar_one()
+        extracted = extract_text(doc["file_type"], data)
         state["pages"] = extracted.pages
         state["text"] = extracted.full_text
         page_count = sum(1 for p in extracted.pages if p.number) or 1

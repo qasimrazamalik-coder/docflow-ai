@@ -11,6 +11,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Table,
@@ -42,6 +43,16 @@ documents = Table(
     Column("page_count", Integer, default=0),
     Column("status", String(20), default="queued"),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+# The original upload, kept in the database so any server instance can reprocess it (serverless hosts have no
+# shared disk). Files are capped by DOCFLOW_MAX_UPLOAD_MB.
+document_files = Table(
+    "document_files",
+    metadata,
+    Column("document_id", String(36), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True),
+    Column("owner", String(255), index=True, nullable=False),
+    Column("content", LargeBinary, nullable=False),
 )
 
 chunks = Table(
@@ -124,7 +135,11 @@ app_settings = Table(
 @lru_cache
 def get_engine() -> Engine:
     url = get_settings().resolved_database_url
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    if url.startswith("sqlite"):
+        connect_args: dict = {"check_same_thread": False}
+    else:
+        # Supabase's transaction pooler (port 6543) cannot use server-side prepared statements.
+        connect_args = {"prepare_threshold": None} if url.startswith("postgresql+psycopg") else {}
     engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True, future=True)
     if url.startswith("sqlite"):
 

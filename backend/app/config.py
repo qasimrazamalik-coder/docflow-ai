@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Uploads
     max_upload_mb: int = 15
     max_documents_per_user: int = 200
+    # Run the workflow inside the upload request instead of after it. Needed on serverless hosts (Vercel), which may
+    # stop the process once the response is sent.
+    inline_pipeline: bool = False
 
     # Chunking and retrieval
     chunk_size: int = 1000

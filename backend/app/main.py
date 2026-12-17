@@ -9,12 +9,13 @@ from typing import Annotated, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from sqlalchemy import case, delete, desc, func, insert, select
 
 from . import llm_settings, local_ai
 from .config import Settings, get_settings
-from .db import chunks, documents, get_engine, jobs, qa_history, reports, usage_events
+from .db import chunks, document_files, documents, get_engine, jobs, qa_history, reports, usage_events
 from .ingestion import IngestionError, detect_type, safe_filename
 from .llm import AIRouter, OpenAICompatibleClient, ProviderError
 from .pipeline import initial_steps, run_pipeline
@@ -73,7 +74,21 @@ def get_router() -> AIRouter:
     return AIRouter(llm_settings.effective_settings(get_settings()))
 
 
-Router = Annotated[AIRouter, Depends(get_router)]
+_router_stamp: dict[str, object] = {"value": object()}  # sentinel: never equal to a real stamp
+
+
+def current_router() -> AIRouter:
+    """The process-wide router, reloaded when the saved AI settings change. Serverless hosts run several processes,
+    and a change saved through one of them must reach the others."""
+    router = get_router()
+    stamp = llm_settings.saved_stamp()
+    if stamp != _router_stamp["value"]:
+        router.apply(llm_settings.effective_settings(get_settings()))
+        _router_stamp["value"] = stamp
+    return router
+
+
+Router = Annotated[AIRouter, Depends(current_router)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
@@ -258,8 +273,6 @@ async def upload_document(
         raise HTTPException(status.HTTP_409_CONFLICT, "Document limit reached. Delete old documents first.")
 
     document_id, job_id = str(uuid.uuid4()), str(uuid.uuid4())
-    path = cfg.upload_dir / f"{document_id}.{file_type}"  # stored under a generated name, never the user's
-    path.write_bytes(data)
     with get_engine().begin() as conn:
         conn.execute(
             insert(documents).values(
@@ -272,14 +285,18 @@ async def upload_document(
                 status="queued",
             )
         )
+        conn.execute(insert(document_files).values(document_id=document_id, owner=owner, content=data))
         conn.execute(
             insert(jobs).values(id=job_id, document_id=document_id, owner=owner, status="queued", steps=initial_steps())
         )
-        row = conn.execute(select(documents).where(documents.c.id == document_id)).mappings().one()
-        out = _document_out(conn, row)
 
-    background.add_task(run_pipeline, job_id, document_id, owner, path, cfg, router)
-    return out
+    if cfg.inline_pipeline:
+        await run_in_threadpool(run_pipeline, job_id, document_id, owner, cfg, router)
+    else:
+        background.add_task(run_pipeline, job_id, document_id, owner, cfg, router)
+    with get_engine().connect() as conn:
+        row = conn.execute(select(documents).where(documents.c.id == document_id)).mappings().one()
+        return _document_out(conn, row)
 
 
 @app.get("/api/documents", response_model=list[DocumentOut], tags=["documents"])
@@ -306,7 +323,7 @@ def reprocess(
     document_id: str, background: BackgroundTasks, user: RateLimitedUser, cfg: SettingsDep, router: Router
 ) -> JobOut:
     with get_engine().begin() as conn:
-        doc = _owned_document(conn, document_id, user["email"])
+        _owned_document(conn, document_id, user["email"])
         job_id = str(uuid.uuid4())
         conn.execute(
             insert(jobs).values(
@@ -314,19 +331,22 @@ def reprocess(
             )
         )
         job = conn.execute(select(jobs).where(jobs.c.id == job_id)).mappings().one()
-    path = cfg.upload_dir / f"{document_id}.{doc['file_type']}"
-    background.add_task(run_pipeline, job_id, document_id, user["email"], path, cfg, router)
+    if cfg.inline_pipeline:
+        run_pipeline(job_id, document_id, user["email"], cfg, router)
+        with get_engine().connect() as conn:
+            job = conn.execute(select(jobs).where(jobs.c.id == job_id)).mappings().one()
+    else:
+        background.add_task(run_pipeline, job_id, document_id, user["email"], cfg, router)
     return _job_out(job)
 
 
 @app.delete("/api/documents/{document_id}", status_code=204, tags=["documents"])
-def delete_document(document_id: str, user: CurrentUser, cfg: SettingsDep) -> None:
+def delete_document(document_id: str, user: CurrentUser) -> None:
     with get_engine().begin() as conn:
-        doc = _owned_document(conn, document_id, user["email"])
-        for table in (chunks, reports, jobs):
+        _owned_document(conn, document_id, user["email"])
+        for table in (chunks, reports, jobs, document_files):
             conn.execute(delete(table).where(table.c.document_id == document_id))
         conn.execute(delete(documents).where(documents.c.id == document_id))
-    (cfg.upload_dir / f"{document_id}.{doc['file_type']}").unlink(missing_ok=True)
 
 
 @app.get("/api/jobs", response_model=list[JobOut], tags=["workflow"])

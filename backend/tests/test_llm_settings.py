@@ -162,3 +162,16 @@ def test_production_refuses_default_demo_passwords():
     Settings(
         environment="production", jwt_secret="x" * 40, demo_users="a@b.co:long-random-pass:user"
     ).validate_for_runtime()
+
+
+def test_router_follows_settings_saved_by_another_instance(client):
+    from app.main import current_router
+
+    value, _ = llm_settings.candidate(get_router().settings, {}, "groq", None, None, None, FAKE_KEY, False)
+    llm_settings.store(value, "other-instance@docflow.ai")  # as if a different server process saved it
+    try:
+        assert current_router().settings.llm_provider == "openai_compatible"
+    finally:
+        local, _ = llm_settings.candidate(get_router().settings, {}, "local", None, None, None, None, False)
+        llm_settings.store(local, "other-instance@docflow.ai")
+        assert current_router().settings.llm_provider == "local"

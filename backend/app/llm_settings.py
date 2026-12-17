@@ -138,6 +138,12 @@ def load_saved() -> dict[str, Any]:
     return dict(value or {})
 
 
+def saved_stamp() -> Any:
+    """When the saved settings last changed (None if never saved). Cheap check other instances use to stay in sync."""
+    with get_engine().connect() as conn:
+        return conn.execute(select(app_settings.c.updated_at).where(app_settings.c.key == SETTINGS_KEY)).scalar()
+
+
 def store(value: dict[str, Any], updated_by: str) -> None:
     with get_engine().begin() as conn:
         exists = conn.execute(select(app_settings.c.key).where(app_settings.c.key == SETTINGS_KEY)).scalar()
