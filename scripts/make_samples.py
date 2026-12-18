@@ -1,4 +1,4 @@
-"""Generate the fictional sample documents in samples/ (PDF invoice, DOCX contract, TXT meeting notes).
+"""Generate the fictional sample documents in samples/ (PDF invoices, DOCX contract, TXT meeting notes).
 
 All companies, people and figures are invented for the demo.
 Usage: python scripts/make_samples.py
@@ -45,6 +45,35 @@ def invoice_pdf(path: Path) -> None:
     c.drawString(60, 800, "Page 2 - Notes")
     c.drawString(60, 778, "The dashboard licence renews on 15 January 2027 at $3,600.00 per year.")
     c.drawString(60, 756, "Failure to renew before the renewal date will pause data refreshes.")
+    c.save()
+
+
+def invoice_error_pdf(path: Path) -> None:
+    """An invoice whose line items do not add up to the subtotal, for the automatic-checks demo."""
+    c = canvas.Canvas(str(path), pagesize=A4)
+    lines = [
+        "INVOICE",
+        "Invoice Number: INV-2026-0977",
+        "Issued by: Acme Print Supplies Ltd, 8 Mill Lane, Leeds",
+        "Bill to: Bluepeak Retail Ltd, 14 King Street, Manchester",
+        "Invoice date: 16 December 2026",
+        "Payment due: 15 January 2027",
+        "",
+        "Description of goods:",
+        "Printed in-store campaign posters (2,000 units) - $6,000.00",
+        "Shelf-edge promotional labels - $4,200.00",
+        "Window vinyl installation - $2,200.00",
+        "Subtotal: $12,500.00",
+        "Tax (8%): $1,000.00",
+        "Total amount due: $13,500.00",
+        "",
+        "Payment terms: Net 30.",
+    ]
+    y = 800
+    for line in lines:
+        c.setFont("Helvetica-Bold" if line == "INVOICE" else "Helvetica", 16 if line == "INVOICE" else 11)
+        c.drawString(60, y, line)
+        y -= 22
     c.save()
 
 
@@ -125,6 +154,7 @@ Next meeting: 7 January 2027.
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     invoice_pdf(OUT / "northwind-invoice.pdf")
+    invoice_error_pdf(OUT / "acme-invoice-error.pdf")
     contract_docx(OUT / "master-services-agreement.docx")
     meeting_txt(OUT / "q4-marketing-review-notes.txt")
     print("samples written to", OUT)

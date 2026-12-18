@@ -10,7 +10,14 @@ from __future__ import annotations
 import calendar
 from datetime import date, datetime, timedelta
 
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel
+
 from .schemas import Check, ContractFields, InvoiceFields, MeetingFields
+
+if TYPE_CHECKING:
+    from .llm import AIRouter
 
 TOLERANCE = 0.01
 _DATE_FORMATS = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y")
@@ -197,3 +204,51 @@ def check_meeting(f: MeetingFields) -> list[Check]:
         Check(id="due_dates", label="Due dates", status="warn" if no_due else "pass",
               detail=f"{no_due} of {n} {noun} no due date." if no_due else f"All {n} action items have a due date."),
     ]
+
+
+_PROMPT = (
+    "Extract these fields from the {kind} below and fill every field of the schema. Give numbers as plain "
+    "numbers with no currency symbols or thousands separators (e.g. 12500.00), a tax rate as a fraction (8% is "
+    "0.08), and dates exactly as written. Leave a field empty or null when the document does not state it; never "
+    "work a value out yourself.\n\n<document>\n{text}\n</document>"
+)
+
+
+def run_type_checks(document_type: str, text: str, router: AIRouter, owner: str, job_id: str,
+                    today: date) -> tuple[dict, list[Check]]:
+    """Extract the type's fields (AI with offline fallback), then check them in Python.
+    Types without checks return ({}, []) and make no AI call."""
+    from . import local_ai
+    from .llm import fence
+
+    spec: dict[str, tuple[type[BaseModel], object, object, str]] = {
+        "invoice": (InvoiceFields, local_ai.invoice_fields, lambda f: check_invoice(f, today), "invoice"),
+        "contract": (ContractFields, local_ai.contract_fields, lambda f: check_contract(f, today), "contract"),
+        "meeting_notes": (MeetingFields, local_ai.meeting_fields, check_meeting, "meeting notes"),
+    }
+    if document_type not in spec:
+        return {}, []
+    schema, extractor, check, kind = spec[document_type]
+    fields, _usage = router.run(
+        task="extract",
+        owner=owner,
+        job_id=job_id,
+        schema=schema,
+        prompt=_PROMPT.format(kind=kind, text=fence(text)),
+        local_fn=lambda: extractor(text),
+    )
+    return fields.model_dump(), check(fields)
+
+
+def summarize_checks(document_type: str, checks: list[Check]) -> str:
+    if not checks:
+        return "no checks for this document type"
+    counts = {s: sum(1 for c in checks if c.status == s) for s in ("pass", "warn", "fail")}
+    parts = []
+    if counts["pass"]:
+        parts.append(f"{counts['pass']} passed")
+    if counts["warn"]:
+        parts.append(f"{counts['warn']} warning" + ("s" if counts["warn"] != 1 else ""))
+    if counts["fail"]:
+        parts.append(f"{counts['fail']} failed")
+    return f"{document_type}: " + ", ".join(parts)

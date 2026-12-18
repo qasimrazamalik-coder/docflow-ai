@@ -141,3 +141,22 @@ def test_local_meeting_fields_notes():
     assert len(f.action_items) == 3
     assert [a.owner for a in f.action_items] == ["Daniel", "Priya", "Sara"]
     assert f.action_items[0].due_date == "20 December 2026"
+
+
+def test_summarize_checks():
+    from app.checks import summarize_checks
+    from app.schemas import Check
+
+    checks = [Check(id=i, label=i, status=st, detail="") for i, st in (("a", "pass"), ("b", "pass"), ("c", "fail"))]
+    assert summarize_checks("invoice", checks) == "invoice: 2 passed, 1 failed"
+    assert summarize_checks("report", []) == "no checks for this document type"
+
+
+def test_job_from_before_run_checks_gets_the_step():
+    from app.pipeline import STEPS, JobTracker
+
+    old = [{"name": n, "status": "completed", "started_at": None, "finished_at": None, "detail": ""}
+           for n in STEPS if n != "run_checks"]
+    tracker = JobTracker({"id": "j", "steps": old, "state": {}})
+    assert [s["name"] for s in tracker.steps] == STEPS
+    assert not tracker.done("run_checks")
