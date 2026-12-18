@@ -23,7 +23,7 @@ from .ingestion import NO_TEXT_MESSAGE, IngestionError, Page, chunk_pages, clean
 from .llm import AIRouter, Usage, fence, looks_like_injection
 from .report import render_markdown
 from .retrieval import get_embedder, store_vectors
-from .schemas import ExtractedInfo, Insights
+from .schemas import Check, ExtractedInfo, Insights
 
 log = logging.getLogger("docflow.pipeline")
 
@@ -297,7 +297,8 @@ def advance(job_id: str, settings: Settings, router: AIRouter, budget_seconds: f
         insight = Insights.model_validate(state["insights"])
         if state.get("warning"):
             info.risks = [f"Prompt-injection attempt: this file {state['warning']}.", *info.risks][:12]
-        markdown = render_markdown(doc["filename"], info, state["summary"], insight, generated_at=now())
+        checks = [Check.model_validate(c) for c in state.get("checks") or []]
+        markdown = render_markdown(doc["filename"], info, state["summary"], insight, generated_at=now(), checks=checks)
         with get_engine().begin() as conn:
             conn.execute(delete(reports).where(reports.c.document_id == document_id))
             conn.execute(

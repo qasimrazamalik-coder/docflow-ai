@@ -160,3 +160,43 @@ def test_job_from_before_run_checks_gets_the_step():
     tracker = JobTracker({"id": "j", "steps": old, "state": {}})
     assert [s["name"] for s in tracker.steps] == STEPS
     assert not tracker.done("run_checks")
+
+
+# --- checks in the rendered reports ---
+
+from datetime import datetime, timezone  # noqa: E402
+
+from app.report import render_docx, render_markdown, render_pdf  # noqa: E402
+from app.schemas import Check, ExtractedInfo, Insights  # noqa: E402
+
+_FAIL = Check(id="lines_sum", label="Line items add up", status="fail",
+              detail="Line items sum to $12,400.00, but the subtotal says $12,500.00.")
+_ARGS = ("acme.pdf", ExtractedInfo(document_type="invoice"), "summary", Insights(), datetime(2026, 12, 18, tzinfo=timezone.utc))
+
+
+def test_markdown_has_checks():
+    md = render_markdown(*_ARGS, checks=[_FAIL])
+    section = md.split("## Checks", 1)[1].split("## Executive summary", 1)[0]
+    assert "❌ Fail" in section and _FAIL.detail in section
+
+
+def test_markdown_no_checks_section():
+    assert "## Checks" not in render_markdown(*_ARGS)
+
+
+def test_pdf_without_checks():
+    assert render_pdf(*_ARGS).startswith(b"%PDF")
+
+
+def test_pdf_with_checks():
+    assert render_pdf(*_ARGS, checks=[_FAIL]).startswith(b"%PDF")
+
+
+def test_docx_with_checks():
+    from io import BytesIO
+
+    from docx import Document
+
+    text = "\n".join(c.text for t in Document(BytesIO(render_docx(*_ARGS, checks=[_FAIL]))).tables
+                     for row in t.rows for c in row.cells)
+    assert "Fail" in text and _FAIL.detail in text

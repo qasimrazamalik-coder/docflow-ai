@@ -36,6 +36,7 @@ from .report import render_docx, render_pdf
 from .retrieval import IndexedChunk, best_snippet, candidate_ids, get_embedder, hybrid_search, query_vector
 from .schemas import (
     AnswerResponse,
+    Check,
     Citation,
     CompareRequest,
     Comparison,
@@ -461,6 +462,7 @@ def download_report(report_id: str, user: CurrentUser, format: Literal["md", "js
             row["summary"] or "",
             Insights.model_validate(structured.get("insights") or {}),
             row["created_at"],
+            checks=[Check.model_validate(c) for c in structured.get("checks") or []],
         )
         disposition = f'attachment; filename="{stem}-report.{format}"'
         return Response(content, media_type=media, headers={"Content-Disposition": disposition})
