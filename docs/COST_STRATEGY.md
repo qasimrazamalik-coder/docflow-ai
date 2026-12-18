@@ -24,7 +24,9 @@ Default models on Groq's free tier: `openai/gpt-oss-20b` (fast) and `openai/gpt-
 
 ## 3. Caching
 
-Each call is keyed by `sha256(task + model + prompt)`. A repeated question, or reprocessing an unchanged document, is served from cache at zero tokens. Cache hits are logged and shown on the usage page. The MVP cache is in-memory with a TTL; production should use Redis.
+Each call is keyed by `sha256(task + model + prompt)`. A repeated question, or reprocessing an unchanged document, is served from cache at zero tokens. Cache hits are logged and shown on the usage page. The cache is a database table with a TTL (`llm_cache`), so every server instance shares it and it survives restarts and serverless cold starts. Only successful provider replies are cached; a fallback result is not, so a short outage is not remembered for an hour. Saving new AI settings clears it.
+
+Tokens a provider used on an attempt that then failed (for example invalid JSON twice) are still recorded, as `<model> (failed) + local`, so the usage page shows the real bill.
 
 ## 4. Budgets and graceful degradation
 

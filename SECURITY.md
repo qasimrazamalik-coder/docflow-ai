@@ -22,7 +22,10 @@ Please email **iamqasimrazamalik@gmail.com** with details and steps to reproduce
 ## Known limits of the MVP
 
 - Demo users are configured by environment variable. Use a real identity provider in production.
-- The rate limiter, cache and budgets are in memory per process. Use Redis when running several instances.
+- Rate limits, the AI result cache and budgets live in the database, so they hold across instances. Uploads (30 per hour) and questions (12 per minute) have stricter per-user limits than other endpoints.
+- Uploaded text is fenced: a file cannot close its `<document>`/`<context>` tag, and text that addresses an AI model ("ignore previous instructions") is flagged on the workflow step and as the first risk in the report. It is still processed as data only.
+- With `DOCFLOW_REDACT_PII=true` (default), emails, phone numbers, IBANs, card numbers and SSNs are replaced by placeholders before a prompt goes to a hosted provider; the reply gets the real values back. The offline engine sees the original text. Images sent for OCR cannot be redacted: scans go to the vision model as they are.
+- Model output shown in the browser is Markdown rendered through DOMPurify; report downloads escape document text.
 - Uploaded files are stored on local disk unencrypted. Use encrypted object storage in production.
 - The JWT is kept in `localStorage`. For production, prefer HttpOnly cookies with CSRF protection.
 

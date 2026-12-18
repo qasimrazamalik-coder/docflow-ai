@@ -9,8 +9,8 @@ The MVP proves the full flow. Below is what a production version needs, grouped 
 | Real identity and multi-tenancy | Supabase Auth, Clerk or Auth0; organisations, roles (owner, editor, viewer), invitations; tenant ID on every row; Postgres row-level security. |
 | Postgres + pgvector | Move storage to Postgres (`DOCFLOW_DATABASE_URL` is already supported; add `psycopg[binary]`). Store embeddings in a `vector` column with an HNSW index. |
 | Object storage | Original files in S3, Cloudflare R2 or Supabase Storage with signed URLs, encryption at rest, and retention rules. |
-| Job queue | Move background tasks to a queue (Celery, Arq or Dramatiq with Redis) for retries, concurrency limits and horizontal scaling. |
-| Shared cache and rate limiting | Redis for the AI cache, rate limits and budgets across instances. |
+| Job queue | The workflow is resumable with a lease per job (`jobs.state`, `jobs.lease_until`). A queue (Celery, Arq or a Postgres queue such as pgmq) would add retries and concurrency limits without the browser driving it. |
+| Shared cache and rate limiting | Done in Postgres. Redis only if request volume makes the extra writes a bottleneck. |
 | Observability | Structured logs, OpenTelemetry traces per job step, Sentry for errors, and LLM tracing with Langfuse. |
 
 ## Phase 2: Better AI quality (2-3 weeks)
@@ -18,7 +18,7 @@ The MVP proves the full flow. Below is what a production version needs, grouped 
 | Item | Detail |
 |---|---|
 | Neural embeddings and reranking | `bge-small`/`e5` embeddings plus a cross-encoder reranker on the top 20 hits. |
-| OCR | Tesseract or a hosted OCR model for scanned PDFs and images. |
+| OCR | Done with a hosted vision model. Add Tesseract or a local model for offline OCR and very large scans. |
 | Document-type templates | Field schemas per type (invoice, contract, purchase order, bank statement), each with its own report layout. |
 | Evaluation suite | A labelled set of 50-100 client-like documents; measure field accuracy, citation faithfulness and answer correctness (for example with DeepEval or Ragas) on every model or prompt change. |
 | Human review | A review queue for low-confidence fields; corrections feed the evaluation set. |

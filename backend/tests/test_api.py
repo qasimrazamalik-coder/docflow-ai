@@ -14,6 +14,8 @@ os.environ.update(
     DOCFLOW_JWT_SECRET="test-secret",
     DOCFLOW_RATE_LIMIT_PER_MINUTE="1000",
     DOCFLOW_LOGIN_ATTEMPTS_PER_MINUTE="1000",
+    DOCFLOW_QUESTIONS_PER_MINUTE="1000",
+    DOCFLOW_UPLOADS_PER_HOUR="1000",
 )
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -259,17 +261,30 @@ def test_uploads_are_kept_in_the_database_not_on_disk(client):
         assert conn.execute(select(document_files).where(document_files.c.document_id == doc["id"])).first() is None
 
 
-def test_inline_pipeline_finishes_before_the_upload_returns(client):
+def test_client_driven_workflow_runs_step_by_step(client):
+    """Serverless mode: the upload only stores the file; each /advance call runs steps until its time budget."""
     from app.config import get_settings
 
     cfg = get_settings()
-    cfg.inline_pipeline = True
+    cfg.inline_pipeline, cfg.step_budget_seconds = True, 0.0  # a zero budget runs exactly one step per call
     try:
+        headers = auth(client)
         data = (SAMPLES / "q4-marketing-review-notes.txt").read_bytes()
-        doc = client.post("/api/documents", headers=auth(client), files={"file": ("inline.txt", data)}).json()
-        assert doc["status"] == "ready", doc
+        doc = client.post("/api/documents", headers=headers, files={"file": ("inline.txt", data)}).json()
+        assert doc["status"] == "queued" and doc["latest_job"]["status"] == "queued"
+        job_id = doc["latest_job"]["id"]
+        statuses = []
+        for _ in range(10):
+            job = client.post(f"/api/jobs/{job_id}/advance", headers=headers).json()
+            statuses.append(job["status"])
+            if job["status"] == "completed":
+                break
+        assert statuses[:5] == ["waiting"] * 5 and statuses[5] == "completed", statuses
+        assert all(s["status"] == "completed" for s in job["steps"]) and job["report_id"]
+        again = client.post(f"/api/jobs/{job_id}/advance", headers=headers).json()
+        assert again["status"] == "completed"  # finished jobs are not run twice
     finally:
-        cfg.inline_pipeline = False
+        cfg.inline_pipeline, cfg.step_budget_seconds = False, 20.0
 
 
 def test_only_cited_passages_are_returned_as_sources():

@@ -71,13 +71,56 @@ class TokenResponse(BaseModel):
     role: str
 
 
+class Turn(BaseModel):
+    question: str = Field(max_length=1000)
+    answer: str = Field(max_length=20000)
+
+    @field_validator("answer")
+    @classmethod
+    def _shorten(cls, value: str) -> str:
+        # History only helps resolve references ("and when is it due?"); a long earlier answer must not fail the request.
+        return value[:3000]
+
+
 class QuestionRequest(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
     document_ids: list[str] = Field(default_factory=list, max_length=50)
+    # Follow-up questions: the thread they belong to and its last few turns, oldest first.
+    thread_id: str | None = Field(default=None, max_length=36)
+    history: list[Turn] = Field(default_factory=list, max_length=6)
+
+
+class Difference(BaseModel):
+    topic: str = ""
+    document_a: str = ""
+    document_b: str = ""
+    significance: Literal["high", "medium", "low"] = "medium"
+
+    @field_validator("topic", "document_a", "document_b")
+    @classmethod
+    def _trim(cls, v: str) -> str:
+        return " ".join(str(v).split())[:600]
+
+
+class Comparison(BaseModel):
+    summary: str = ""
+    differences: list[Difference] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
+
+    @field_validator("differences")
+    @classmethod
+    def _cap(cls, values: list[Difference]) -> list[Difference]:
+        return values[:40]
+
+
+class CompareRequest(BaseModel):
+    document_a: str = Field(max_length=36)
+    document_b: str = Field(max_length=36)
 
 
 class AnswerResponse(BaseModel):
     id: str
+    thread_id: str | None = None
     question: str
     answer: str
     citations: list[Citation]

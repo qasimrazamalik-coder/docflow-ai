@@ -141,3 +141,17 @@ blockquote { margin: .3rem 0 0; padding: .5rem .7rem; border-left: 3px solid var
 }
 .plain { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: .9rem; }
 .notice.warn { color: var(--warn); background: var(--warn-soft); padding: .5rem .7rem; border-radius: 8px; font-size: .88rem; margin: 0 0 .8rem; }
+
+/* Compare */
+select { font: inherit; width: 100%; padding: .55rem .7rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.compare-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: .75rem; align-items: end; margin-top: .8rem; }
+.compare-row label { display: grid; gap: .3rem; font-size: .85rem; color: var(--muted); }
+.table-scroll { overflow-x: auto; margin: .5rem 0 1rem; }
+.compare-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.compare-table th, .compare-table td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--border); }
+.compare-table th { font-size: .8rem; color: var(--muted); max-width: 14rem; }
+.impact { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .75rem; font-weight: 600; text-transform: capitalize; }
+.impact.high { background: var(--bad-soft); color: var(--bad); }
+.impact.medium { background: var(--warn-soft); color: var(--warn); }
+.impact.low { background: var(--ok-soft); color: var(--ok); }
+@media (max-width: 600px) { .compare-row { grid-template-columns: 1fr; } .compare-table { min-width: 34rem; } }

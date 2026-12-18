@@ -1,0 +1,44 @@
+{
+  "description": "Golden facts for the three sample documents. Each check passes when the expected text appears (case-insensitive) in the named output. Used by scripts/run_evals.py and backend/tests/test_evals.py.",
+  "documents": [
+    {
+      "file": "northwind-invoice.pdf",
+      "document_type": "invoice",
+      "fields": {
+        "title": ["INV-2026-0412"],
+        "amounts": ["7,506.00"],
+        "dates": ["31 December 2026"],
+        "parties": ["Northwind", "Bluepeak"]
+      },
+      "questions": [
+        { "q": "What is the total amount due on the invoice?", "expect": ["7,506.00"], "cites": "northwind-invoice.pdf" },
+        { "q": "When is the invoice due?", "expect": ["31 December 2026"], "cites": "northwind-invoice.pdf" }
+      ]
+    },
+    {
+      "file": "master-services-agreement.docx",
+      "document_type": "contract",
+      "fields": {
+        "parties": ["Northwind", "Bluepeak"]
+      },
+      "questions": [
+        { "q": "How much notice is needed to stop the agreement renewing?", "expect": ["60 days"], "cites": "master-services-agreement.docx" }
+      ]
+    },
+    {
+      "file": "q4-marketing-review-notes.txt",
+      "document_type": "meeting_notes",
+      "fields": {
+        "action_items": ["weekly performance report", "Q1 media plan"],
+        "dates": ["7 January 2027"]
+      },
+      "questions": [
+        { "q": "What paid media budget was proposed for Q1 2027?", "expect": ["45,000"], "cites": "q4-marketing-review-notes.txt" },
+        { "q": "Who will automate the weekly performance report and by when?", "expect": ["Daniel", "20 December 2026"], "cites": "q4-marketing-review-notes.txt" }
+      ]
+    }
+  ],
+  "unanswerable": [
+    { "q": "Who won the 2022 football World Cup?", "expect_decline": true }
+  ]
+}

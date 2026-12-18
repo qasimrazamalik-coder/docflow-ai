@@ -1,6 +1,7 @@
 """DocFlow AI HTTP API."""
 
 import hashlib
+import json
 import logging
 import re
 import time
@@ -11,20 +12,33 @@ from typing import Annotated, Literal
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
-from sqlalchemy import case, delete, desc, func, insert, select
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from sqlalchemy import case, delete, desc, func, insert, select, update
 
 from . import llm_settings, local_ai
+from .compare import compare_prompt, local_compare
 from .config import Settings, get_settings
-from .db import chunks, document_files, documents, get_engine, jobs, qa_history, reports, usage_events
+from .db import (
+    chunks,
+    document_files,
+    documents,
+    get_engine,
+    has_pgvector,
+    jobs,
+    qa_history,
+    reports,
+    usage_events,
+)
 from .ingestion import IngestionError, detect_type, safe_filename
-from .llm import AIRouter, OpenAICompatibleClient, ProviderError
-from .pipeline import initial_steps, run_pipeline
-from .report import render_pdf
-from .retrieval import IndexedChunk, best_snippet, get_embedder, hybrid_search
+from .llm import AIRouter, OpenAICompatibleClient, ProviderError, Usage, fence
+from .pipeline import advance, initial_steps, now, run_pipeline
+from .report import render_docx, render_pdf
+from .retrieval import IndexedChunk, best_snippet, candidate_ids, get_embedder, hybrid_search, query_vector
 from .schemas import (
     AnswerResponse,
     Citation,
+    CompareRequest,
+    Comparison,
     DocumentOut,
     ExtractedInfo,
     Insights,
@@ -35,7 +49,7 @@ from .schemas import (
     ReportOut,
     TokenResponse,
 )
-from .security import CurrentUser, RateLimitedUser, authenticate, create_token, limiter
+from .security import CurrentUser, QuestionUser, RateLimitedUser, UploadUser, authenticate, create_token, limiter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("docflow.api")
@@ -96,6 +110,10 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 # ---- helpers ------------------------------------------------------------------------------------------------------
 
 
+# Every job column except `state`, which holds the document text while a job runs and is never sent to the browser.
+JOB_COLUMNS = [c for c in jobs.c if c.name != "state"]
+
+
 def _job_out(row, report_id: str | None = None) -> JobOut:
     return JobOut(
         id=row["id"],
@@ -122,7 +140,7 @@ def _owned_document(conn, document_id: str, owner: str):
 
 def _document_out(conn, row) -> DocumentOut:
     job = (
-        conn.execute(select(jobs).where(jobs.c.document_id == row["id"]).order_by(desc(jobs.c.created_at)).limit(1))
+        conn.execute(select(*JOB_COLUMNS).where(jobs.c.document_id == row["id"]).order_by(desc(jobs.c.created_at)).limit(1))
         .mappings()
         .first()
     )
@@ -146,11 +164,16 @@ def _document_out(conn, row) -> DocumentOut:
 
 @app.get("/api/health", tags=["system"])
 def health(router: Router) -> dict:
+    cfg = router.settings
     return {
         "status": "ok",
-        "llm_provider": router.settings.llm_provider,
+        "llm_provider": cfg.llm_provider,
         "fast_model": router.model_for("fast"),
         "smart_model": router.model_for("smart"),
+        # "client": the browser drives the workflow through /api/jobs/{id}/advance (serverless hosting).
+        "worker": "client" if cfg.inline_pipeline else "server",
+        "ocr": bool(router.remote and cfg.llm_vision_model),
+        "redact_pii": cfg.redact_pii,
     }
 
 
@@ -253,7 +276,7 @@ def test_llm_settings(body: LLMSettingsIn, _: SettingsEditor, cfg: SettingsDep) 
 
 @app.post("/api/documents", response_model=DocumentOut, status_code=201, tags=["documents"])
 async def upload_document(
-    background: BackgroundTasks, user: RateLimitedUser, cfg: SettingsDep, router: Router, file: UploadFile = File(...)
+    background: BackgroundTasks, user: UploadUser, cfg: SettingsDep, router: Router, file: UploadFile = File(...)
 ) -> DocumentOut:
     max_bytes = cfg.max_upload_mb * 1024 * 1024
     data = await file.read(max_bytes + 1)
@@ -291,9 +314,7 @@ async def upload_document(
             insert(jobs).values(id=job_id, document_id=document_id, owner=owner, status="queued", steps=initial_steps())
         )
 
-    if cfg.inline_pipeline:
-        await run_in_threadpool(run_pipeline, job_id, document_id, owner, cfg, router)
-    else:
+    if not cfg.inline_pipeline:
         background.add_task(run_pipeline, job_id, document_id, owner, cfg, router)
     with get_engine().connect() as conn:
         row = conn.execute(select(documents).where(documents.c.id == document_id)).mappings().one()
@@ -325,18 +346,26 @@ def reprocess(
 ) -> JobOut:
     with get_engine().begin() as conn:
         _owned_document(conn, document_id, user["email"])
+        active = (jobs.c.document_id == document_id) & (
+            jobs.c.status.in_(("queued", "waiting")) | ((jobs.c.status == "running") & (jobs.c.lease_until < now()))
+        )
+        busy = conn.execute(
+            select(jobs.c.id).where(
+                jobs.c.document_id == document_id, jobs.c.status == "running", jobs.c.lease_until >= now()
+            )
+        ).first()
+        if busy:
+            raise HTTPException(status.HTTP_409_CONFLICT, "This document is being processed. Try again when it finishes.")
+        # A queued, paused or abandoned run is replaced by the new one, so two runs never write the same chunks.
+        conn.execute(update(jobs).where(active).values(status="skipped", state=None, lease_until=None, finished_at=now()))
         job_id = str(uuid.uuid4())
         conn.execute(
             insert(jobs).values(
                 id=job_id, document_id=document_id, owner=user["email"], status="queued", steps=initial_steps()
             )
         )
-        job = conn.execute(select(jobs).where(jobs.c.id == job_id)).mappings().one()
-    if cfg.inline_pipeline:
-        run_pipeline(job_id, document_id, user["email"], cfg, router)
-        with get_engine().connect() as conn:
-            job = conn.execute(select(jobs).where(jobs.c.id == job_id)).mappings().one()
-    else:
+        job = conn.execute(select(*JOB_COLUMNS).where(jobs.c.id == job_id)).mappings().one()
+    if not cfg.inline_pipeline:
         background.add_task(run_pipeline, job_id, document_id, user["email"], cfg, router)
     return _job_out(job)
 
@@ -355,7 +384,7 @@ def list_jobs(user: CurrentUser, limit: int = 50) -> list[JobOut]:
     with get_engine().connect() as conn:
         rows = (
             conn.execute(
-                select(jobs)
+                select(*JOB_COLUMNS)
                 .where(jobs.c.owner == user["email"])
                 .order_by(desc(jobs.c.created_at))
                 .limit(min(limit, 200))
@@ -369,10 +398,20 @@ def list_jobs(user: CurrentUser, limit: int = 50) -> list[JobOut]:
     return [_job_out(r, report_ids.get(r["id"])) for r in rows]
 
 
+@app.post("/api/jobs/{job_id}/advance", response_model=JobOut, tags=["workflow"])
+async def advance_job(job_id: str, user: RateLimitedUser, cfg: SettingsDep, router: Router) -> JobOut:
+    """Run the job's next steps (serverless mode). Each call works for about DOCFLOW_STEP_BUDGET_SECONDS, then the
+    browser calls again. In server mode the steps run in the background and this only reports progress."""
+    await run_in_threadpool(get_job, job_id, user)  # 404 unless the job is the user's
+    if cfg.inline_pipeline:
+        await run_in_threadpool(advance, job_id, cfg, router, cfg.step_budget_seconds)
+    return await run_in_threadpool(get_job, job_id, user)
+
+
 @app.get("/api/jobs/{job_id}", response_model=JobOut, tags=["workflow"])
 def get_job(job_id: str, user: CurrentUser) -> JobOut:
     with get_engine().connect() as conn:
-        row = conn.execute(select(jobs).where(jobs.c.id == job_id, jobs.c.owner == user["email"])).mappings().first()
+        row = conn.execute(select(*JOB_COLUMNS).where(jobs.c.id == job_id, jobs.c.owner == user["email"])).mappings().first()
         if not row:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
         report_id = conn.execute(select(reports.c.id).where(reports.c.job_id == job_id)).scalar()
@@ -405,21 +444,26 @@ def get_report(report_id: str, user: CurrentUser) -> ReportOut:
 
 
 @app.get("/api/reports/{report_id}/download", tags=["reports"])
-def download_report(report_id: str, user: CurrentUser, format: Literal["md", "json", "pdf"] = "md"):
+def download_report(report_id: str, user: CurrentUser, format: Literal["md", "json", "pdf", "docx"] = "md"):
     with get_engine().connect() as conn:
         row = _report_row(conn, report_id, user["email"])
     stem = row["filename"].rsplit(".", 1)[0]
-    if format == "pdf":
+    if format in ("pdf", "docx"):
         structured = row["structured"] or {}
-        pdf = render_pdf(
+        render, media = (
+            (render_pdf, "application/pdf")
+            if format == "pdf"
+            else (render_docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        )
+        content = render(
             row["filename"],
             ExtractedInfo.model_validate(structured.get("fields") or {}),
             row["summary"] or "",
             Insights.model_validate(structured.get("insights") or {}),
             row["created_at"],
         )
-        disposition = f'attachment; filename="{stem}-report.pdf"'
-        return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": disposition})
+        disposition = f'attachment; filename="{stem}-report.{format}"'
+        return Response(content, media_type=media, headers={"Content-Disposition": disposition})
     if format == "json":
         payload = {
             "document": row["filename"],
@@ -456,9 +500,13 @@ def cited_only(citations: list[Citation], answer: str) -> list[Citation]:
     return citations
 
 
-@app.post("/api/qa", response_model=AnswerResponse, tags=["qa"])
-def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: Router) -> AnswerResponse:
-    owner = user["email"]
+def _retrieve(body: QuestionRequest, owner: str, cfg: Settings) -> tuple[list[Citation], list[str]]:
+    """Find the passages for a question. A follow-up also searches with the previous question, so 'what about the
+    penalty?' still finds the contract it refers to."""
+    search_text = body.question
+    if body.history:
+        search_text = f"{body.history[-1].question} {body.question}"
+    embedder = get_embedder(cfg.embedder, cfg.fastembed_model)
     query = (
         select(chunks, documents.c.filename)
         .join(documents, documents.c.id == chunks.c.document_id)
@@ -466,7 +514,20 @@ def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: 
     )
     if body.document_ids:
         query = query.where(chunks.c.document_id.in_(body.document_ids))
-    with get_engine().connect() as conn:
+    engine = get_engine()
+    with engine.connect() as conn:
+        if engine.dialect.name == "postgresql":
+            # Let the database pick candidates instead of loading every chunk the user owns.
+            ids = candidate_ids(
+                conn,
+                owner,
+                search_text,
+                query_vector(embedder, search_text),
+                body.document_ids,
+                vectors=has_pgvector(engine),
+            )
+            if ids:
+                query = query.where(chunks.c.id.in_(ids))
         rows = conn.execute(query).mappings().all()
     if not rows:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No processed documents to search. Upload a document first.")
@@ -483,8 +544,7 @@ def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: 
         )
         for r in rows
     ]
-    embedder = get_embedder(cfg.embedder, cfg.fastembed_model)
-    hits = hybrid_search(body.question, indexed, embedder, k=cfg.retrieval_k)
+    hits = hybrid_search(search_text, indexed, embedder, k=cfg.retrieval_k)
     citations = [
         Citation(
             ref=i + 1,
@@ -497,49 +557,115 @@ def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: 
         )
         for i, h in enumerate(hits)
     ]
-    contexts = [h.chunk.text for h in hits]
+    return citations, [h.chunk.text for h in hits]
+
+
+def _answer_prompt(body: QuestionRequest, citations: list[Citation], contexts: list[str]) -> str:
     context_block = "\n\n".join(
-        f"[{c.ref}] {c.filename}{f', page {c.page}' if c.page else ''}\n{text}" for c, text in zip(citations, contexts)
+        f"[{c.ref}] {c.filename}{f', page {c.page}' if c.page else ''}\n{fence(text)}"
+        for c, text in zip(citations, contexts)
     )
-    # Short, factual questions go to the fast model; analytical ones to the smart model.
-    analytical = len(body.question) > 140 or any(
-        w in body.question.lower() for w in ("compare", "why", "analy", "recommend", "risk", "explain", "evaluate")
+    conversation = ""
+    if body.history:
+        turns = "\n\n".join(f"User: {fence(t.question)}\nAssistant: {fence(t.answer)}" for t in body.history[-4:])
+        conversation = (
+            "Earlier turns of this conversation, for resolving references such as 'it' or 'that clause' only "
+            f"(facts must still come from the context):\n<conversation>\n{turns}\n</conversation>\n\n"
+        )
+    return (
+        "Answer the question using only the numbered context passages. Cite every claim with its passage "
+        "number in square brackets, like [1]. If the context does not contain the answer, reply only: \"The selected "
+        "documents do not answer this question.\"\n\n"
+        f"{conversation}<context>\n{context_block}\n</context>\n\nQuestion: {fence(body.question)}"
     )
-    answer_text, usage = router.run(
-        task="answer",
-        owner=owner,
-        prefer="smart" if analytical else "fast",
-        prompt=(
-            "Answer the question using only the numbered context passages. Cite every claim with its passage "
-            "number in square brackets, like [1]. If the context does not contain the answer, reply only: \"The selected "
-            "documents do not answer this question.\"\n\n"
-            f"<context>\n{context_block}\n</context>\n\nQuestion: {body.question}"
-        ),
-        local_fn=lambda: local_ai.answer(body.question, contexts),
+
+
+def _is_analytical(question: str) -> bool:
+    """Short, factual questions go to the fast model; analytical ones to the smart model."""
+    return len(question) > 140 or any(
+        w in question.lower() for w in ("compare", "why", "analy", "recommend", "risk", "explain", "evaluate")
     )
-    citations = cited_only(citations, str(answer_text))
+
+
+def _save_answer(
+    body: QuestionRequest, owner: str, answer: str, citations: list[Citation], usage: Usage
+) -> AnswerResponse:
+    citations = cited_only(citations, answer)
     qa_id = str(uuid.uuid4())
+    thread_id = body.thread_id or qa_id
     with get_engine().begin() as conn:
         conn.execute(
             insert(qa_history).values(
                 id=qa_id,
                 owner=owner,
                 question=body.question,
-                answer=str(answer_text),
+                answer=answer,
                 sources=[c.model_dump() for c in citations],
                 document_ids=body.document_ids,
+                thread_id=thread_id,
             )
         )
     return AnswerResponse(
         id=qa_id,
+        thread_id=thread_id,
         question=body.question,
-        answer=str(answer_text),
+        answer=answer,
         citations=citations,
         model=usage.model,
         tier=usage.tier,
         cached=usage.cached,
         tokens=usage.total_tokens,
         cost_usd=usage.cost_usd,
+    )
+
+
+@app.post("/api/qa", response_model=AnswerResponse, tags=["qa"])
+def ask(body: QuestionRequest, user: QuestionUser, cfg: SettingsDep, router: Router) -> AnswerResponse:
+    owner = user["email"]
+    citations, contexts = _retrieve(body, owner, cfg)
+    answer_text, usage = router.run(
+        task="answer",
+        owner=owner,
+        prefer="smart" if _is_analytical(body.question) else "fast",
+        prompt=_answer_prompt(body, citations, contexts),
+        local_fn=lambda: local_ai.answer(body.question, contexts),
+    )
+    return _save_answer(body, owner, str(answer_text), citations, usage)
+
+
+def _sse(event: str, data: object) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@app.post("/api/qa/stream", tags=["qa"])
+def ask_stream(body: QuestionRequest, user: QuestionUser, cfg: SettingsDep, router: Router) -> StreamingResponse:
+    """The same answer as /api/qa, sent as server-sent events: 'delta' events carry text as the model writes it, and
+    one 'done' event carries the saved answer with its cited sources."""
+    owner = user["email"]
+    citations, contexts = _retrieve(body, owner, cfg)
+    prompt = _answer_prompt(body, citations, contexts)
+
+    def events():
+        try:
+            for kind, payload in router.stream(
+                task="answer",
+                owner=owner,
+                prefer="smart" if _is_analytical(body.question) else "fast",
+                prompt=prompt,
+                local_fn=lambda: local_ai.answer(body.question, contexts),
+            ):
+                if kind == "delta":
+                    yield _sse("delta", {"text": payload})
+                else:
+                    answer, usage = payload
+                    yield _sse("done", _save_answer(body, owner, answer, citations, usage).model_dump(mode="json"))
+        except Exception:  # the response has started, so report the failure inside the stream
+            log.exception("streamed answer failed")
+            yield _sse("error", {"detail": "The answer could not be completed. Please try again."})
+
+    # X-Accel-Buffering stops proxies from holding the stream until it ends.
+    return StreamingResponse(
+        events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
 
 
@@ -557,6 +683,42 @@ def qa_log(user: CurrentUser, limit: int = 30) -> list[dict]:
             .all()
         )
     return [dict(r) for r in rows]
+
+
+# ---- comparison ---------------------------------------------------------------------------------------------------
+
+
+@app.post("/api/compare", response_model=Comparison, tags=["reports"])
+def compare_documents(body: CompareRequest, user: QuestionUser, router: Router) -> Comparison:
+    if body.document_a == body.document_b:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose two different documents.")
+    owner = user["email"]
+    sides = []
+    with get_engine().connect() as conn:
+        for document_id in (body.document_a, body.document_b):
+            doc = _owned_document(conn, document_id, owner)
+            row = (
+                conn.execute(
+                    select(reports.c.summary, reports.c.structured).where(
+                        reports.c.document_id == document_id, reports.c.owner == owner
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if not row:
+                raise HTTPException(status.HTTP_409_CONFLICT, f"{doc['filename']} has no report yet.")
+            fields = ExtractedInfo.model_validate((row["structured"] or {}).get("fields") or {})
+            sides.append((doc["filename"], row["summary"] or "", fields))
+    (name_a, summary_a, info_a), (name_b, summary_b, info_b) = sides
+    result, _ = router.run(
+        task="compare",
+        owner=owner,
+        schema=Comparison,
+        prompt=compare_prompt(name_a, summary_a, info_a, name_b, summary_b, info_b),
+        local_fn=lambda: local_compare(name_a, info_a, name_b, info_b),
+    )
+    return result
 
 
 # ---- usage & cost -------------------------------------------------------------------------------------------------
@@ -611,6 +773,9 @@ def usage_summary(user: CurrentUser, cfg: SettingsDep, router: Router) -> dict:
                 "summarize": "fast",
                 "insights": "smart (receives summary + fields only, not the full document)",
                 "answer": "fast for factual questions, smart for analytical ones",
+                "compare": "smart (receives both reports' summaries + fields only)",
+                "ocr": f"vision ({router.model_for('vision')}) for scanned pages and images",
             },
+            "redact_pii": router.settings.redact_pii,
         },
     }

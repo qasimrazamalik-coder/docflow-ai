@@ -16,14 +16,15 @@ Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for sea
 
 | Capability | How it works |
 |---|---|
-| **Document processing** | PDF (per page), DOCX (paragraphs and tables) and TXT. Files are checked by content, not only by extension, and stored under generated names. |
+| **Document processing** | PDF (per page), DOCX (paragraphs and tables), TXT, and scans: PNG/JPG images and scanned PDF pages are read by a vision model (OCR) when a hosted provider is active. Files are checked by content, not only by extension. |
 | **AI analysis** | Structured extraction validated against a Pydantic schema, an executive summary, and recommendations with open questions. |
-| **RAG with sources** | Hybrid retrieval (BM25 keyword scoring + vector similarity, merged with Reciprocal Rank Fusion). Answers cite numbered passages with file name, page, chunk and a highlighted snippet. Questions can be scoped to selected documents. Offline answers say so when the documents do not cover a question. Measured with a retrieval evaluation (see below). |
-| **Workflow automation** | A six-step pipeline (extract, index, extract fields, summarize, insights, report) runs in the background. Each step's status, timing and detail is stored and shown live in the UI. |
-| **Business reports** | Markdown report with summary, key points, parties, dates, amounts, action items, risks and recommendations. Download as PDF, `.md` or `.json`. |
-| **Cost-aware AI** | Task-based model tiers, input trimming, prompt caching, a per-user daily token budget with automatic downgrade, JSON validation with one retry, and an offline fallback. A usage page shows calls, tokens, cache hits and estimated cost. See [docs/COST_STRATEGY.md](docs/COST_STRATEGY.md). |
+| **RAG with sources** | Answers stream in as the model writes them, and follow-up questions keep the conversation's context. Hybrid retrieval (BM25 keyword scoring + vector similarity, merged with Reciprocal Rank Fusion). Answers cite numbered passages with file name, page, chunk and a highlighted snippet. Questions can be scoped to selected documents. On Postgres the database picks candidate passages (full-text search plus pgvector when available) instead of loading every chunk. Offline answers say so when the documents do not cover a question. Measured with a retrieval evaluation (see below). |
+| **Workflow automation** | A six-step pipeline (extract, index, extract fields, summarize, insights, report). Each step's status, model, tokens and cost is stored and shown live in the UI. The workflow is resumable: on serverless hosts the browser runs it step by step, so large files never hit a request timeout. |
+| **Business reports** | Report with summary, key points, parties, dates, amounts, action items, risks and recommendations. Download as PDF, Word (`.docx`), `.md` or `.json`. |
+| **Document comparison** | Compare two documents (two contract versions, a quote and its invoice): a table of differences rated by impact, with a summary and recommendations. |
+| **Cost-aware AI** | Task-based model tiers, input trimming, a result cache in the database (shared by all server instances), a per-user daily token budget with automatic downgrade, JSON validation with one retry, and an offline fallback. A usage page shows calls, tokens, cache hits and estimated cost, including tokens spent on attempts that failed and fell back. See [docs/COST_STRATEGY.md](docs/COST_STRATEGY.md). |
 | **Processing history** | Every document, job, report and question is stored per user. Reprocess or delete documents from the UI. |
-| **Security** | JWT auth, per-user data isolation, rate limiting, upload size and type checks, prompt-injection guard, secrets only from environment variables. See [SECURITY.md](SECURITY.md). |
+| **Security** | JWT auth, per-user data isolation, rate limits shared across instances (stricter for uploads and questions), upload size and type checks, a prompt-injection guard that also flags poisoned files in the report, personal data (emails, phones, IBANs, card numbers) redacted before it reaches a hosted model, secrets only from environment variables. See [SECURITY.md](SECURITY.md). |
 | **Works with no API key** | The default `local` provider runs every AI task with a deterministic offline engine, so the whole app runs and the tests pass with zero cost and no network. Add a free Groq or Gemini key for LLM quality. |
 
 ## Tech stack
@@ -91,15 +92,18 @@ Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/auth/login` | Get a JWT |
-| POST | `/api/documents` | Upload a file and start the workflow |
+| POST | `/api/documents` | Upload a file and queue the workflow |
 | GET | `/api/documents` | Processing history |
 | GET | `/api/documents/{id}` | Document with live job status |
 | POST | `/api/documents/{id}/reprocess` | Run the workflow again |
 | DELETE | `/api/documents/{id}` | Delete a document, its chunks and report |
 | GET | `/api/jobs`, `/api/jobs/{id}` | Workflow runs and step status |
+| POST | `/api/jobs/{id}/advance` | Run the next steps (serverless mode; the browser calls it) |
 | GET | `/api/reports/{id}` | Report with structured data |
-| GET | `/api/reports/{id}/download?format=pdf\|md\|json` | Download the report |
-| POST | `/api/qa` | Ask a question, optionally scoped to `document_ids` |
+| GET | `/api/reports/{id}/download?format=pdf\|docx\|md\|json` | Download the report |
+| POST | `/api/qa` | Ask a question, optionally scoped to `document_ids`; pass `thread_id` and `history` for follow-ups |
+| POST | `/api/qa/stream` | The same answer as server-sent events, streamed as it is written |
+| POST | `/api/compare` | Compare two processed documents |
 | GET | `/api/qa/history` | Past questions and answers |
 | GET | `/api/usage` | Tokens, cost, cache hits, budget and routing policy |
 
@@ -109,7 +113,24 @@ Full write-up: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 cd backend && pytest -q
 ```
 
-59 tests cover the full pipeline for all three file types, cited Q&A (only the passages an answer cites are returned), scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads (PDF, Markdown, JSON), retrieval quality, offline answers that refuse unrelated questions, the usage endpoint, deletion and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, retry of empty replies and of Groq's `json_validate_failed`, text normalisation, fallback on provider errors, budget exhaustion, cache hits and input trimming. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight. CI runs the backend tests on SQLite and on Postgres, and the frontend build, on every push.
+86 backend tests (one runs only on Postgres) cover the full pipeline for all file types, cited Q&A (only the passages an answer cites are returned), streaming answers, follow-up threads, comparison, scoping, caching, per-user isolation, file validation, graceful failure on broken files, report downloads (PDF, Word, Markdown, JSON), retrieval quality, offline answers that refuse unrelated questions, the usage endpoint, deletion, upload and question rate limits, the step-by-step (serverless) workflow and the upload size limit. The router tests use a fake provider to check tier selection, JSON validation and retry, retry of empty replies and of Groq's `json_validate_failed`, text normalisation, fallback on provider errors, cost recorded for failed attempts, budget exhaustion, the shared cache, input trimming, personal-data redaction and restoration (also inside a stream), and OCR through the vision model. Prompt-injection tests check that a file cannot close its `<document>` tag and that a poisoned file is flagged in its report. The settings tests check admin-only access, key encryption, that keys are never returned, URL validation (private and internal addresses are refused in production), the editor allowlist, and switching providers at runtime without breaking calls in flight.
+
+CI runs the backend tests on SQLite, on Postgres with pgvector and on plain Postgres, the frontend build, and Playwright end-to-end tests (sign in, upload, report, Word download, cited Q&A with a follow-up, compare, no horizontal overflow and no console errors) at 375 px and 1440 px:
+
+```bash
+cd frontend && npx playwright install chromium && E2E_PYTHON=../backend/.venv/bin/python npm run e2e
+```
+
+### Answer-quality evaluation
+
+`evals/golden.json` lists facts the reports and answers must contain for the three samples (amounts, dates, parties, action items, who does what by when, and a question the documents cannot answer). A test runs it with the offline engine; run it against a server with a real model before and after changing a prompt:
+
+```bash
+python scripts/run_evals.py                                    # offline engine, in-process
+python scripts/run_evals.py --url http://localhost:8000 --password <demo password>   # whatever provider the server uses
+```
+
+Current scores: offline engine 24/25, Groq (`gpt-oss-20b` / `gpt-oss-120b`) 25/25.
 
 ### Retrieval evaluation
 
@@ -163,9 +184,9 @@ docs/              architecture, cost strategy, challenges, roadmap, screenshots
 
 ## Limitations
 
-- Scanned PDFs need OCR, which is not included yet (see the roadmap).
+- OCR needs a hosted provider with a vision model (Groq and Gemini have one); the offline engine cannot read scans.
 - The offline engine is extractive: it selects sentences rather than writing new text. Connect an LLM for fluent summaries.
-- The in-memory cache and rate limiter are per process. Use Redis when running several instances.
+- pgvector search scans the user's chunks without an approximate index (vector sizes differ between embedders). Add an HNSW index for a fixed embedder at large scale.
 - Demo accounts come from an environment variable; production should use a real identity provider.
 
 ## Author

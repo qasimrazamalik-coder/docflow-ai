@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { api, ApiError, session, type Answer, type Doc, type LLMSettings, type Report, type Usage } from "./api";
+import { api, ApiError, session, type Answer, type Comparison, type Doc, type Health, type LLMSettings, type Report, type Usage } from "./api";
 
-type View = "documents" | "ask" | "usage" | "settings";
+type View = "documents" | "ask" | "compare" | "usage" | "settings";
 
-const VIEW_LABELS: Record<View, string> = { documents: "Documents", ask: "Ask documents", usage: "Usage & cost", settings: "AI settings" };
+const VIEW_LABELS: Record<View, string> = { documents: "Documents", ask: "Ask documents", compare: "Compare", usage: "Usage & cost", settings: "AI settings" };
 
 const STEP_LABELS: Record<string, string> = {
   extract_text: "Extract text",
@@ -118,7 +118,7 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
   const [view, setView] = useState<View>("documents");
   const [docs, setDocs] = useState<Doc[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [health, setHealth] = useState<{ llm_provider: string; fast_model: string; smart_model: string } | null>(null);
+  const [health, setHealth] = useState<Health | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -137,7 +137,7 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
     loadHealth();
   }, [refresh, loadHealth]);
 
-  const views: View[] = user.role === "admin" ? ["documents", "ask", "usage", "settings"] : ["documents", "ask", "usage"];
+  const views: View[] = user.role === "admin" ? ["documents", "ask", "compare", "usage", "settings"] : ["documents", "ask", "compare", "usage"];
 
   // Poll while any document is still being processed.
   const busy = docs.some((d) => d.status === "queued" || d.status === "processing");
@@ -146,6 +146,26 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
     const timer = setInterval(refresh, 1200);
     return () => clearInterval(timer);
   }, [busy, refresh]);
+
+  // Serverless hosting: the server cannot work after it answers, so the browser asks it to run the next steps.
+  const driving = useRef(false);
+  const pendingJob = docs.find((d) => d.latest_job && ["queued", "waiting", "running"].includes(d.latest_job.status))?.latest_job;
+  const pending = pendingJob?.id;
+  const doneSteps = (job?: { steps: { status: string }[] } | null) => job?.steps.filter((s) => s.status === "completed").length ?? 0;
+  useEffect(() => {
+    if (health?.worker !== "client" || !pending || driving.current) return;
+    driving.current = true;
+    const before = doneSteps(pendingJob);
+    api
+      .advance(pending)
+      // No progress (another tab or a stalled call holds the job, or an error): wait before asking again.
+      .then((job) => (job.status === "running" || doneSteps(job) === before ? wait(3000) : undefined))
+      .catch(() => wait(3000))
+      .then(refresh)
+      .finally(() => {
+        driving.current = false;
+      });
+  }, [health?.worker, pending, docs, refresh]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="app">
@@ -173,6 +193,7 @@ function Shell({ user, onLogout }: { user: { email: string; role: string }; onLo
       <main className="content">
         {view === "documents" && <DocumentsView docs={docs} refresh={refresh} selected={selected} setSelected={setSelected} />}
         {view === "ask" && <AskView docs={docs.filter((d) => d.status === "ready")} />}
+        {view === "compare" && <CompareView docs={docs.filter((d) => d.status === "ready")} />}
         {view === "usage" && <UsageView />}
         {view === "settings" && user.role === "admin" && <SettingsView onSaved={loadHealth} />}
       </main>
@@ -192,7 +213,7 @@ function DocumentsView({ docs, refresh, selected, setSelected }: { docs: Doc[]; 
             <span className="muted small">{docs.length} document{docs.length === 1 ? "" : "s"}</span>
           </div>
           {docs.length === 0 ? (
-            <p className="muted empty">No documents yet. Upload a PDF, DOCX or TXT file to start.</p>
+            <p className="muted empty">No documents yet. Upload a PDF, DOCX, TXT or image file to start.</p>
           ) : (
             <ul className="doc-list">
               {docs.map((d) => (
@@ -225,10 +246,10 @@ function Placeholder() {
     <div className="card placeholder">
       <h2>How it works</h2>
       <ol className="how">
-        <li><strong>Upload</strong> a PDF, DOCX or TXT business document.</li>
+        <li><strong>Upload</strong> a PDF, DOCX or TXT business document, or a scan (PNG/JPG or scanned PDF).</li>
         <li>The workflow <strong>extracts text</strong>, <strong>indexes</strong> it for search, pulls out <strong>structured fields</strong> and writes a <strong>summary</strong>.</li>
-        <li>You get a <strong>business report</strong> with action items, risks and recommendations, downloadable as Markdown or JSON.</li>
-        <li>Use <strong>Ask documents</strong> for answers with source references you can check.</li>
+        <li>You get a <strong>business report</strong> with action items, risks and recommendations, downloadable as PDF, Word, Markdown or JSON.</li>
+        <li>Use <strong>Ask documents</strong> for answers with source references you can check, and <strong>Compare</strong> to see what changed between two documents.</li>
       </ol>
       <p className="muted small">Try the sample files in the repository's <code>samples/</code> folder.</p>
     </div>
@@ -268,10 +289,10 @@ function Uploader({ onUploaded }: { onUploaded: (doc: Doc) => void }) {
       tabIndex={0}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && input.current?.click()}
     >
-      <input ref={input} type="file" accept=".pdf,.docx,.txt" multiple hidden onChange={(e) => send(e.target.files)} />
+      <input ref={input} type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" multiple hidden onChange={(e) => send(e.target.files)} />
       <div className="drop-icon" aria-hidden>⇪</div>
       <strong>{busy ? "Uploading..." : "Drop files or click to upload"}</strong>
-      <span className="muted small">PDF, DOCX or TXT · up to 15 MB each</span>
+      <span className="muted small">PDF, DOCX, TXT, PNG or JPG · up to 15 MB each</span>
       {error && <p className="error" onClick={(e) => e.stopPropagation()}>{error}</p>}
     </div>
   );
@@ -316,6 +337,7 @@ function DocumentDetail({ doc, refresh, onDeleted }: { doc: Doc; refresh: () => 
           {report && (
             <>
               <button className="ghost" onClick={() => api.downloadReport(report.id, "pdf", doc.filename)}>Download PDF</button>
+              <button className="ghost" onClick={() => api.downloadReport(report.id, "docx", doc.filename)}>Word</button>
               <button className="ghost" onClick={() => api.downloadReport(report.id, "md", doc.filename)}>.md</button>
               <button className="ghost" onClick={() => api.downloadReport(report.id, "json", doc.filename)}>.json</button>
             </>
@@ -402,25 +424,45 @@ function FieldsView({ report }: { report: Report }) {
   );
 }
 
+const renderMarkdown = (text: string) => DOMPurify.sanitize(marked.parse(text, { async: false }) as string);
+
 function AskView({ docs }: { docs: Doc[] }) {
   const [question, setQuestion] = useState("");
   const [scope, setScope] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [answers, setAnswers] = useState<Answer[]>([]);
+  const [thread, setThread] = useState<Answer[]>([]); // the current conversation, oldest first
+  const [live, setLive] = useState<{ question: string; text: string } | null>(null);
 
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (question.trim().length < 3) return;
+    const q = question.trim();
+    if (q.length < 3) return;
     setBusy(true);
     setError("");
+    setLive({ question: q, text: "" });
+    const threadId = thread.at(-1)?.thread_id ?? null;
+    const history = thread.slice(-4).map((a) => ({ question: a.question, answer: a.answer.slice(0, 3000) }));
     try {
-      const res = await api.ask(question.trim(), scope);
-      setAnswers((prev) => [res, ...prev]);
+      let res: Answer;
+      let received = false;
+      try {
+        res = await api.askStream(q, scope, threadId, history, (t) => {
+          received = true;
+          setLive((l) => (l ? { ...l, text: l.text + t } : l));
+        });
+      } catch (err) {
+        // A proxy that cannot stream: ask again without streaming. Once text has arrived the server is answering
+        // (and may already have saved the answer), so a retry would only duplicate it.
+        if (received || (err instanceof ApiError && err.status >= 400 && err.status < 500)) throw err;
+        res = await api.ask(q, scope, threadId, history);
+      }
+      setThread((prev) => [...prev, res]);
       setQuestion("");
     } catch (err) {
       setError(errorText(err));
     } finally {
+      setLive(null);
       setBusy(false);
     }
   };
@@ -428,10 +470,26 @@ function AskView({ docs }: { docs: Doc[] }) {
   return (
     <div className="ask">
       <form className="card" onSubmit={ask}>
-        <h2>Ask your documents</h2>
-        <p className="muted small">Answers use only your uploaded documents and cite the passages they come from.</p>
+        <div className="card-head">
+          <h2>Ask your documents</h2>
+          {thread.length > 0 && (
+            <button type="button" className="ghost" onClick={() => setThread([])} disabled={busy}>
+              New conversation
+            </button>
+          )}
+        </div>
+        <p className="muted small">
+          Answers use only your uploaded documents and cite the passages they come from.{" "}
+          {thread.length > 0 && "Follow-up questions keep the context of this conversation."}
+        </p>
         <div className="ask-row">
-          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="e.g. What is the total amount due and when?" maxLength={1000} />
+          <input
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder={thread.length ? "Ask a follow-up, e.g. And when is it due?" : "e.g. What is the total amount due and when?"}
+            maxLength={1000}
+            aria-label="Question"
+          />
           <button className="primary" disabled={busy || !docs.length}>{busy ? "Thinking..." : "Ask"}</button>
         </div>
         {docs.length > 0 ? (
@@ -455,15 +513,21 @@ function AskView({ docs }: { docs: Doc[] }) {
         {error && <p className="error">{error}</p>}
       </form>
 
-      {answers.map((a) => (
+      {live && (
+        <div className="card answer" aria-live="polite">
+          <h3>{live.question}</h3>
+          {live.text ? <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(live.text) }} /> : <p className="muted">Searching your documents...</p>}
+        </div>
+      )}
+      {[...thread].reverse().map((a) => (
         <div className="card answer" key={a.id}>
           <h3>{a.question}</h3>
-          <div className="markdown" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(a.answer, { async: false }) as string) }} />
+          <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(a.answer) }} />
           <div className="meta">
             <span className="pill">{a.model}</span>
             <span className="muted small">{a.cached ? "served from cache · 0 tokens" : `${a.tokens.toLocaleString()} tokens · $${a.cost_usd.toFixed(5)}`}</span>
           </div>
-          <h4>Sources</h4>
+          {a.citations.length > 0 && <h4>Sources</h4>}
           <ol className="citations">
             {a.citations.map((c) => (
               <li key={c.ref}>
@@ -477,6 +541,96 @@ function AskView({ docs }: { docs: Doc[] }) {
           </ol>
         </div>
       ))}
+    </div>
+  );
+}
+
+function CompareView({ docs }: { docs: Doc[] }) {
+  const [a, setA] = useState("");
+  const [b, setB] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<Comparison | null>(null);
+  const name = (id: string) => docs.find((d) => d.id === id)?.filename ?? "";
+
+  const run = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setResult(null);
+    try {
+      setResult(await api.compare(a, b));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="ask">
+      <form className="card" onSubmit={run}>
+        <h2>Compare two documents</h2>
+        <p className="muted small">For example two versions of a contract, or a quote and its invoice. Uses the extracted data of both reports.</p>
+        {docs.length < 2 ? (
+          <p className="muted small">Process at least two documents first.</p>
+        ) : (
+          <div className="compare-row">
+            <label>
+              Document A
+              <select value={a} onChange={(e) => setA(e.target.value)} required>
+                <option value="">Choose...</option>
+                {docs.map((d) => <option key={d.id} value={d.id} disabled={d.id === b}>{d.filename}</option>)}
+              </select>
+            </label>
+            <label>
+              Document B
+              <select value={b} onChange={(e) => setB(e.target.value)} required>
+                <option value="">Choose...</option>
+                {docs.map((d) => <option key={d.id} value={d.id} disabled={d.id === a}>{d.filename}</option>)}
+              </select>
+            </label>
+            <button className="primary" disabled={busy || !a || !b}>{busy ? "Comparing..." : "Compare"}</button>
+          </div>
+        )}
+        {error && <p className="error">{error}</p>}
+      </form>
+      {result && (
+        <div className="card">
+          <h3>Summary</h3>
+          <p>{result.summary}</p>
+          {result.differences.length > 0 && (
+            <div className="table-scroll">
+              <table className="compare-table">
+                <thead>
+                  <tr>
+                    <th>Topic</th>
+                    <th className="ellipsis">{name(a)}</th>
+                    <th className="ellipsis">{name(b)}</th>
+                    <th>Impact</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.differences.map((d, i) => (
+                    <tr key={i}>
+                      <td><strong>{d.topic}</strong></td>
+                      <td>{d.document_a}</td>
+                      <td>{d.document_b}</td>
+                      <td><span className={`impact ${d.significance}`}>{d.significance}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {result.recommendations.length > 0 && (
+            <>
+              <h3>Recommendations</h3>
+              <ul>{result.recommendations.map((r, i) => <li key={i}>{r}</li>)}</ul>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -748,4 +902,8 @@ function Stat({ label, value }: { label: string; value: string }) {
       <strong>{value}</strong>
     </div>
   );
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

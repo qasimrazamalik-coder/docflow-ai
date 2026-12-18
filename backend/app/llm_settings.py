@@ -33,6 +33,7 @@ class Provider:
     needs_key: bool
     key_url: str
     editable_url: bool = False
+    vision_model: str = ""  # used to read scanned PDFs and images; empty turns OCR off for this provider
 
 
 # Model defaults are suggestions; the admin can load the provider's live model list in the Settings page.
@@ -48,6 +49,7 @@ PROVIDERS: dict[str, Provider] = {
             "openai/gpt-oss-120b",
             True,
             "https://console.groq.com/keys",
+            vision_model="qwen/qwen3.8-27b",
         ),
         Provider(
             "gemini",
@@ -57,6 +59,7 @@ PROVIDERS: dict[str, Provider] = {
             "gemini-2.0-flash",
             True,
             "https://aistudio.google.com/apikey",
+            vision_model="gemini-2.0-flash",
         ),
         Provider(
             "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "", "", True, "https://openrouter.ai/keys"
@@ -188,6 +191,7 @@ def effective_settings(env: Settings, saved: dict[str, Any] | None = None) -> Se
             "llm_api_key": key or "",
             "llm_fast_model": saved.get("fast_model") or provider.fast_model,
             "llm_smart_model": saved.get("smart_model") or provider.smart_model,
+            "llm_vision_model": provider.vision_model,
         }
     )
 

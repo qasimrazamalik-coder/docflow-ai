@@ -13,6 +13,8 @@ import threading
 from functools import lru_cache
 from typing import Protocol
 
+from sqlalchemy import text
+
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'-][a-z0-9]+)*")
 STOPWORDS = frozenset(
     "a an and are as at be by for from has have in is it its of on or that the this to was were will with "
@@ -144,8 +146,7 @@ def hybrid_search(query: str, chunks: list[IndexedChunk], embedder: Embedder, k:
         return []
     query_terms = tokenize(query)
     bm25 = bm25_scores(query_terms, [tokenize(c.text) for c in chunks])
-    embed_query = getattr(embedder, "embed_query", None)
-    qvec = embed_query(query) if embed_query else embedder.embed([query])[0]
+    qvec = query_vector(embedder, query)
     # Chunks indexed with a different embedder (after switching DOCFLOW_EMBEDDER) fall back to keyword-only ranking
     # until the document is reprocessed. Only the vector size is compared: after switching between two models of the
     # same size, reprocess documents.
@@ -183,3 +184,51 @@ def best_snippet(text: str, query: str, width: int = 420) -> str:
     start = max(0, min(best_pos - width // 4, len(text) - width))
     snippet = text[start : start + width].strip()
     return ("... " if start > 0 else "") + snippet + (" ..." if start + width < len(text) else "")
+
+
+# ---- Postgres: search inside the database ----------------------------------------------------------------------
+# On Postgres the API does not load every chunk a user owns for each question. Full-text search (and pgvector, when
+# the extension is available) pick a few dozen candidate chunks in the database; hybrid_search then ranks only those.
+
+
+def store_vectors(conn, rows: list[dict]) -> None:
+    """Copy chunk embeddings into the pgvector column."""
+    conn.execute(
+        text("UPDATE chunks SET embedding_vec = CAST(:vec AS vector) WHERE id = :id"),
+        [{"id": r["id"], "vec": "[" + ",".join(str(x) for x in r["embedding"]) + "]"} for r in rows],
+    )
+
+
+def candidate_ids(
+    conn, owner: str, query: str, query_vector: list[float], document_ids: list[str], vectors: bool, limit: int = 40
+) -> list[str]:
+    """Chunk ids that match the question by keywords or by vector distance, best first, at most 2 * limit."""
+    terms = sorted({re.sub(r"[^a-z0-9]", "", t) for t in tokenize(query)} - {""})
+    scope = "owner = :owner" + (" AND document_id = ANY(:docs)" if document_ids else "")
+    params: dict = {"owner": owner, "docs": document_ids, "limit": limit}
+    ids: list[str] = []
+    if terms:
+        params["tsq"] = " | ".join(terms)
+        ids += conn.execute(
+            text(
+                f"SELECT id FROM chunks WHERE {scope} AND to_tsvector('english', text) @@ to_tsquery('english', :tsq) "
+                "ORDER BY ts_rank_cd(to_tsvector('english', text), to_tsquery('english', :tsq)) DESC LIMIT :limit"
+            ),
+            params,
+        ).scalars().all()
+    if vectors:
+        params["qv"] = "[" + ",".join(str(x) for x in query_vector) + "]"
+        params["dims"] = len(query_vector)
+        ids += conn.execute(
+            text(
+                f"SELECT id FROM chunks WHERE {scope} AND embedding_vec IS NOT NULL "
+                "AND vector_dims(embedding_vec) = :dims ORDER BY embedding_vec <=> CAST(:qv AS vector) LIMIT :limit"
+            ),
+            params,
+        ).scalars().all()
+    return list(dict.fromkeys(ids))
+
+
+def query_vector(embedder: Embedder, query: str) -> list[float]:
+    embed_query = getattr(embedder, "embed_query", None)
+    return embed_query(query) if embed_query else embedder.embed([query])[0]

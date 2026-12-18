@@ -28,6 +28,15 @@ Status: the MVP is built and tested offline (59 tests passing, frontend builds, 
 - [x] Supabase Postgres via `DOCFLOW_DATABASE_URL` (add `psycopg[binary]` to requirements).
 - [x] PDF export of reports.
 
+## Phase 4b: Upgrades after the first live demo
+- [x] Cost: tokens spent on failed attempts are recorded; each workflow step shows model, tokens and cost.
+- [x] AI result cache and rate limits moved to the database (shared by serverless instances); stricter upload and question limits.
+- [x] Prompt-injection hardening (tag fencing, poisoned files flagged in the report) and personal-data redaction before hosted models.
+- [x] Resumable, browser-driven workflow for serverless hosting; Postgres candidate search with full-text and pgvector.
+- [x] OCR for scanned PDFs and images (vision model), document comparison, Word export, follow-up questions, streamed answers.
+- [x] Golden-fact eval set (`evals/golden.json`, `scripts/run_evals.py`) and Playwright end-to-end tests at 375 px and 1440 px in CI.
+- [ ] Preview deployments of the API: `DOCFLOW_DEMO_USERS` for the Preview target must be re-entered in Vercel (sensitive values cannot be copied).
+
 ## Phase 5: Submission (about 1 h)
 - [ ] Record a 2-minute demo video: upload, live steps, report, structured data, cited Q&A, usage page.
 - [x] Final review: run a security review skill or agent, `pytest -q`, `npm run build`.

@@ -25,9 +25,13 @@ class Settings(BaseSettings):
     # Uploads
     max_upload_mb: int = 15
     max_documents_per_user: int = 200
-    # Run the workflow inside the upload request instead of after it. Needed on serverless hosts (Vercel), which may
-    # stop the process once the response is sent.
+    # Serverless hosts (Vercel) may stop the process once a response is sent, so background tasks are unsafe there.
+    # With this on, the browser drives the workflow: it calls /api/jobs/{id}/advance, and each call runs steps for up
+    # to step_budget_seconds, so no single request runs long enough to time out.
     inline_pipeline: bool = False
+    step_budget_seconds: float = 20.0
+    # Scanned PDFs and images are read by a vision model (OCR) when a hosted provider is active.
+    ocr_max_pages: int = 8
 
     # Chunking and retrieval
     chunk_size: int = 1000
@@ -43,6 +47,7 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_fast_model: str = "openai/gpt-oss-20b"
     llm_smart_model: str = "openai/gpt-oss-120b"
+    llm_vision_model: str = "qwen/qwen3.8-27b"  # used for OCR; empty turns OCR off
     llm_timeout_seconds: float = 45.0
     llm_max_input_tokens: int = 6000
     # Reasoning models (such as gpt-oss) spend part of this on hidden reasoning before the answer.
@@ -50,6 +55,9 @@ class Settings(BaseSettings):
     # Who may change the provider, models and keys in the AI settings page (comma-separated emails, admins only).
     # Empty: any admin in development; nobody in production, so a shared demo admin cannot redirect traffic.
     llm_settings_editors: str = ""
+    # Replace emails, phone numbers, IBANs, card numbers and SSNs with placeholders before text is sent to a hosted
+    # provider; the real values are put back into the reply.
+    redact_pii: bool = True
 
     # Cost controls (USD per 1M tokens, used for estimates; free tiers are $0 billed but still metered)
     fast_input_price: float = 0.05
@@ -63,6 +71,9 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     rate_limit_per_minute: int = 30
     login_attempts_per_minute: int = 10
+    # Stricter limits for the endpoints that spend AI tokens (per user, shared across server processes).
+    uploads_per_hour: int = 30
+    questions_per_minute: int = 12
 
     @property
     def resolved_database_url(self) -> str:

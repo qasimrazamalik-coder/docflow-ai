@@ -1,4 +1,4 @@
-"""Authentication (JWT), roles and a simple per-user rate limiter."""
+"""Authentication (JWT), roles and a per-user rate limiter shared across server processes."""
 
 import hashlib
 import hmac
@@ -12,8 +12,11 @@ from typing import Annotated
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .config import Settings, get_settings
+from .db import get_engine, rate_limits
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 _SALT = os.urandom(16)
@@ -68,19 +71,45 @@ CurrentUser = Annotated[dict[str, str], Depends(current_user)]
 
 
 class RateLimiter:
-    """Sliding-window limiter, in memory. Use Redis for multi-instance deployments."""
+    """Fixed-window request counter kept in the database, so the limit holds across server processes and cold
+    starts (an in-memory counter resets on each serverless instance). Falls back to memory if the database fails."""
 
     def __init__(self) -> None:
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._memory: dict[str, deque[float]] = defaultdict(deque)
 
     def check(self, key: str, limit: int, window: float = 60.0) -> None:
+        try:
+            count = self._hit_db(key[:300], int(window))
+        except SQLAlchemyError:
+            count = self._hit_memory(key, window)
+        if count > limit:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "Too many requests. Please wait a minute." if window <= 60 else "Limit reached. Please try later.",
+            )
+
+    @staticmethod
+    def _hit_db(key: str, window: int) -> int:
+        start = int(time.time()) // window * window
+        where = (rate_limits.c.key == key) & (rate_limits.c.window_start == start)
+        with get_engine().begin() as conn:
+            if not conn.execute(update(rate_limits).where(where).values(count=rate_limits.c.count + 1)).rowcount:
+                try:
+                    with conn.begin_nested():
+                        conn.execute(insert(rate_limits).values(key=key, window_start=start, count=1))
+                except IntegrityError:  # another request created the row first
+                    conn.execute(update(rate_limits).where(where).values(count=rate_limits.c.count + 1))
+            if start % 97 == 0:
+                conn.execute(delete(rate_limits).where(rate_limits.c.window_start < start - 86_400))
+            return int(conn.execute(select(rate_limits.c.count).where(where)).scalar_one())
+
+    def _hit_memory(self, key: str, window: float) -> int:
         now = time.monotonic()
-        hits = self._hits[key]
+        hits = self._memory[key]
         while hits and now - hits[0] > window:
             hits.popleft()
-        if len(hits) >= limit:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Please wait a minute.")
         hits.append(now)
+        return len(hits)
 
 
 limiter = RateLimiter()
@@ -94,3 +123,17 @@ def rate_limited(
 
 
 RateLimitedUser = Annotated[dict[str, str], Depends(rate_limited)]
+
+
+def question_limited(user: RateLimitedUser, settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, str]:
+    limiter.check(f"qa:{user['email']}", settings.questions_per_minute)
+    return user
+
+
+def upload_limited(user: RateLimitedUser, settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, str]:
+    limiter.check(f"upload:{user['email']}", settings.uploads_per_hour, window=3600)
+    return user
+
+
+QuestionUser = Annotated[dict[str, str], Depends(question_limited)]
+UploadUser = Annotated[dict[str, str], Depends(upload_limited)]

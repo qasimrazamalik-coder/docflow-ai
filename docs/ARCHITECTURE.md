@@ -29,7 +29,8 @@ This document explains how DocFlow AI is built, which technologies it uses and w
 |---|---|
 | **FastAPI + Pydantic v2** | Typed request and response models; the same Pydantic schemas are sent to the LLM as JSON Schema and used to validate its output. |
 | **SQLAlchemy Core** | One schema that runs on SQLite locally and on Postgres in production with no code changes. |
-| **Vectors stored next to chunks** | No separate vector database to operate at MVP scale. The `Embedder` interface makes it a small change to move to pgvector or a hosted vector store. |
+| **Vectors stored next to chunks** | No separate vector database to operate. On Postgres the embeddings are also copied to a pgvector column when the extension is available, and full-text search plus vector distance pick about 80 candidate chunks in the database; hybrid ranking then runs on those only. SQLite loads the user's chunks (fine at demo scale). |
+| **Resumable workflow** | Each finished step stores its result in `jobs.state`; a worker holds a job with a lease. Locally a background task runs all steps; on Vercel (`DOCFLOW_INLINE_PIPELINE=true`) the browser calls `/api/jobs/{id}/advance`, which runs steps for up to 20 seconds per call, so large files never hit the function timeout. A crashed worker's job is picked up again when its lease expires. |
 | **Hybrid retrieval** | Business documents are full of exact tokens (invoice numbers, amounts, clause names) that keyword search finds reliably and pure embeddings often miss. Vectors add tolerance for wording differences. RRF merges both without tuning score scales. |
 | **OpenAI-compatible HTTP client** | Groq, Gemini, OpenRouter, Ollama and OpenAI all expose this API, so switching provider is a configuration change. No SDK dependency. |
 | **Background tasks** | Uploads return immediately; the UI polls the job. Enough for an MVP; the roadmap moves this to a queue. |
@@ -48,7 +49,7 @@ sequenceDiagram
   A->>A: size check, content-type check, safe name
   A->>D: document + job (6 pending steps)
   A-->>U: 201 document, job queued
-  A->>W: run in background
+  A->>W: run in background (locally) or step by step via /advance (serverless)
   W->>W: 1 extract_text (per page)
   W->>D: 2 chunk_and_index (chunks + vectors)
   W->>R: 3 extract_fields (fast tier, JSON schema)
