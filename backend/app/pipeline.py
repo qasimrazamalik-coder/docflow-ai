@@ -1,6 +1,6 @@
 """The document workflow: a fixed sequence of steps, each tracked in the jobs table so the UI can show progress.
 
-extract_text -> chunk_and_index -> extract_fields -> summarize -> generate_insights -> build_report
+extract_text -> chunk_and_index -> extract_fields -> run_checks -> summarize -> generate_insights -> build_report
 
 The workflow is resumable. Each finished step stores its result in jobs.state, and `advance` runs the remaining
 steps. Locally a background task runs them all at once; on serverless hosts the browser calls
@@ -16,17 +16,20 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, insert, select, update
 
 from . import local_ai
+from .checks import integrity_check, run_type_checks, summarize_checks
 from .config import Settings
 from .db import chunks, document_files, documents, get_engine, has_pgvector, jobs, reports
 from .ingestion import NO_TEXT_MESSAGE, IngestionError, Page, chunk_pages, clean_text, extract_text, scanned_pages
 from .llm import AIRouter, Usage, fence, looks_like_injection
 from .report import render_markdown
 from .retrieval import get_embedder, store_vectors
-from .schemas import ExtractedInfo, Insights
+from .schemas import Check, ExtractedInfo, Insights
 
 log = logging.getLogger("docflow.pipeline")
 
-STEPS = ["extract_text", "chunk_and_index", "extract_fields", "summarize", "generate_insights", "build_report"]
+STEPS = [
+    "extract_text", "chunk_and_index", "extract_fields", "run_checks", "summarize", "generate_insights", "build_report"
+]
 LEASE_SECONDS = 900  # a worker that has not finished by then is presumed dead and the job can be resumed
 # Serverless (client-driven) mode: a function is killed after Vercel's default 300 s limit, so a lease never
 # needs to outlive one call by much; a killed call's job is picked up again after this.
@@ -81,6 +84,14 @@ class JobTracker:
     def __init__(self, job: dict) -> None:
         self.job_id = job["id"]
         self.steps: list[dict] = job["steps"]
+        # A job queued before a step was added to STEPS lacks it: add it as pending, in order.
+        names = [s["name"] for s in self.steps]
+        for i, name in enumerate(STEPS):
+            if name not in names:
+                self.steps.insert(min(i, len(self.steps)), {
+                    "name": name, "status": "pending", "started_at": None, "finished_at": None, "detail": ""
+                })
+                names.insert(min(i, len(names)), name)
         self.state: dict = job.get("state") or {}
 
     def _save(self, **extra) -> None:
@@ -236,6 +247,18 @@ def advance(job_id: str, settings: Settings, router: AIRouter, budget_seconds: f
         state["info"] = info.model_dump()
         return f"type={info.document_type}; {len(info.key_points)} key points; {usage_note(usage)}"
 
+    def do_checks() -> str:
+        info = ExtractedInfo.model_validate(state["info"])
+        type_fields, found = run_type_checks(
+            info.document_type, full_text(), router, owner, job_id, today=now().date()
+        )
+        flag = integrity_check(bool(state.get("warning"))) if found else None
+        if flag:
+            found.append(flag)
+        state["type_fields"] = type_fields
+        state["checks"] = [c.model_dump() for c in found]
+        return summarize_checks(info.document_type, found)
+
     def do_summary() -> str:
         text = full_text()
         summary, usage = router.run(
@@ -277,7 +300,8 @@ def advance(job_id: str, settings: Settings, router: AIRouter, budget_seconds: f
         insight = Insights.model_validate(state["insights"])
         if state.get("warning"):
             info.risks = [f"Prompt-injection attempt: this file {state['warning']}.", *info.risks][:12]
-        markdown = render_markdown(doc["filename"], info, state["summary"], insight, generated_at=now())
+        checks = [Check.model_validate(c) for c in state.get("checks") or []]
+        markdown = render_markdown(doc["filename"], info, state["summary"], insight, generated_at=now(), checks=checks)
         with get_engine().begin() as conn:
             conn.execute(delete(reports).where(reports.c.document_id == document_id))
             conn.execute(
@@ -288,7 +312,12 @@ def advance(job_id: str, settings: Settings, router: AIRouter, budget_seconds: f
                     owner=owner,
                     document_type=info.document_type,
                     summary=state["summary"],
-                    structured={"fields": info.model_dump(), "insights": insight.model_dump()},
+                    structured={
+                        "fields": info.model_dump(),
+                        "insights": insight.model_dump(),
+                        "type_fields": state.get("type_fields") or {},
+                        "checks": state.get("checks") or [],
+                    },
                     markdown=markdown,
                 )
             )
@@ -299,6 +328,7 @@ def advance(job_id: str, settings: Settings, router: AIRouter, budget_seconds: f
         "extract_text": do_extract,
         "chunk_and_index": do_index,
         "extract_fields": do_fields,
+        "run_checks": do_checks,
         "summarize": do_summary,
         "generate_insights": do_insights,
         "build_report": do_report,

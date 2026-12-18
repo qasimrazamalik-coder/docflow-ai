@@ -33,7 +33,11 @@ test("upload a document, read its report and download it", async ({ page }) => {
   const row = await uploadSample(page, "northwind-invoice.pdf");
   await row.click();
   await expect(page.getByRole("heading", { name: "Executive summary" })).toBeVisible();
-  await expect(page.locator(".step.completed")).toHaveCount(6);
+  await expect(page.locator(".step.completed")).toHaveCount(7);
+  await expect(page.getByRole("region", { name: "Automatic checks" })).toContainText("Line items add up");
+  // All seven steps sit on one row on desktop.
+  const tops = await page.locator(".pipeline .step").evaluateAll((els) => new Set(els.map((e) => Math.round(e.getBoundingClientRect().top))).size);
+  if ((page.viewportSize()?.width ?? 0) >= 1024) expect(tops).toBe(1);
   await page.getByRole("button", { name: "Structured data" }).click();
   await expect(page.getByText("$7,506.00").first()).toBeVisible();
   const download = page.waitForEvent("download");
