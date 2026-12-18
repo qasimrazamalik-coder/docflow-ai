@@ -1,9 +1,9 @@
 """Pydantic models: API contracts and the structured outputs the LLM must return."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 
 DocumentType = Literal[
     "invoice", "contract", "report", "proposal", "resume", "policy", "meeting_notes", "letter", "other"
@@ -182,3 +182,59 @@ class LLMSettingsIn(BaseModel):
     smart_model: str | None = Field(default=None, max_length=120)
     api_key: str | None = Field(default=None, max_length=500)
     clear_key: bool = False
+
+
+# --- Type-specific fields: the LLM extracts values, Python decides the checks (checks.py) ---
+
+# Models often send null for a missing text field; store it as "" instead of rejecting the whole answer.
+Text = Annotated[str, BeforeValidator(lambda v: "" if v is None else v)]
+
+
+class LineItem(BaseModel):
+    description: Text = ""
+    quantity: float | None = None
+    unit_price: float | None = None
+    line_total: float | None = None
+
+
+class InvoiceFields(BaseModel):
+    invoice_number: Text = ""
+    currency: Text = ""
+    line_items: list[LineItem] = Field(default_factory=list)
+    subtotal: float | None = None
+    other_charges: float | None = Field(
+        default=None, description="Shipping, delivery or fees added after the subtotal; discounts after it negative"
+    )
+    tax_rate: float | None = None
+    tax_amount: float | None = None
+    total: float | None = None
+    issue_date: Text = ""
+    due_date: Text = ""
+
+
+class ContractFields(BaseModel):
+    start_date: Text = ""
+    end_date: Text = ""
+    term_months: int | None = Field(default=None, ge=0, le=1200)
+    auto_renews: bool | None = None
+    notice_period_days: int | None = Field(default=None, ge=0, le=3650)
+    termination_fee: Text = ""
+    governing_law: Text = ""
+    signatories: list[str] = Field(default_factory=list)
+
+
+class MeetingAction(BaseModel):
+    task: Text
+    owner: Text = ""
+    due_date: Text = ""
+
+
+class MeetingFields(BaseModel):
+    action_items: list[MeetingAction] = Field(default_factory=list)
+
+
+class Check(BaseModel):
+    id: str
+    label: str
+    status: Literal["pass", "warn", "fail"]
+    detail: str

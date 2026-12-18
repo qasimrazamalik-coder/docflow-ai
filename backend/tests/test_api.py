@@ -93,6 +93,27 @@ def test_pipeline_produces_report(client, name, expected_type):
         assert any("7,506.00" in a["value"] for a in fields["amounts"])
         assert "31 December 2026" in fields["dates"]
         assert detail["page_count"] == 2
+    assert "run_checks" in [step["name"] for step in job["steps"]]
+    checks = report["structured"]["checks"]
+    if expected_type == "invoice":
+        assert {c["id"]: c["status"] for c in checks if c["id"] != "due_date"} == {
+            "line_math": "pass", "lines_sum": "pass", "tax_math": "pass", "total_math": "pass"
+        }
+        assert next(c for c in checks if c["id"] == "due_date")["status"] in ("pass", "warn")
+
+
+def test_error_invoice_flags_mismatch(client):
+    headers = auth(client)
+    doc = upload(client, headers, "acme-invoice-error.pdf")
+    detail = client.get(f"/api/documents/{doc['id']}", headers=headers).json()
+    step = next(s for s in detail["latest_job"]["steps"] if s["name"] == "run_checks")
+    assert "1 failed" in step["detail"], step
+    report = client.get(f"/api/reports/{detail['report_id']}", headers=headers).json()
+    lines_sum = next(c for c in report["structured"]["checks"] if c["id"] == "lines_sum")
+    assert lines_sum["status"] == "fail"
+    assert "$12,400.00" in lines_sum["detail"]
+    # Remove it again so later tests that ask about "the invoice" still see only the Northwind one.
+    assert client.delete(f"/api/documents/{doc['id']}", headers=headers).status_code in (200, 204)
 
 
 def test_qa_returns_cited_answer(client):
@@ -279,7 +300,7 @@ def test_client_driven_workflow_runs_step_by_step(client):
             statuses.append(job["status"])
             if job["status"] == "completed":
                 break
-        assert statuses[:5] == ["waiting"] * 5 and statuses[5] == "completed", statuses
+        assert statuses[:6] == ["waiting"] * 6 and statuses[6] == "completed", statuses
         assert all(s["status"] == "completed" for s in job["steps"]) and job["report_id"]
         again = client.post(f"/api/jobs/{job_id}/advance", headers=headers).json()
         assert again["status"] == "completed"  # finished jobs are not run twice
