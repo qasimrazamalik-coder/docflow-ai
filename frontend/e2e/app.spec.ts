@@ -81,3 +81,50 @@ test("page has no horizontal overflow", async ({ page }) => {
     expect(overflow, `${tab} overflows by ${overflow}px`).toBeLessThanOrEqual(0);
   }
 });
+
+test("a citation opens its source passage", async ({ page }) => {
+  await signIn(page);
+  await uploadSample(page, "q4-marketing-review-notes.txt");
+  await page.getByRole("button", { name: "Ask documents" }).click();
+  await page.getByLabel("Question").fill("What paid media budget was proposed for Q1 2027?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const answer = page.locator(".answer").first();
+  await expect(answer).toContainText("45,000");
+  const ref = answer.getByRole("button", { name: "Source 1" }).first();
+  await ref.click();
+  const panel = page.getByRole("dialog", { name: /q4-marketing-review-notes\.txt/ });
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("mark")).toContainText("45,000");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(ref).toBeFocused();
+});
+
+test("keyboard focus stays inside the passage panel", async ({ page }) => {
+  await signIn(page);
+  await uploadSample(page, "northwind-invoice.pdf");
+  await page.getByRole("button", { name: "Ask documents" }).click();
+  await page.getByLabel("Question").fill("What is the total amount due on the invoice?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const answer = page.locator(".answer").first();
+  await expect(answer).toContainText("7,506.00");
+  await answer.getByRole("button", { name: "Source 1", exact: true }).first().click();
+  const panel = page.getByRole("dialog", { name: /northwind-invoice\.pdf/ });
+  await expect(panel).toBeVisible();
+  const focusInPanel = () => page.evaluate(() => !!document.activeElement?.closest("dialog, [role=dialog]"));
+  // Moving to another passage keeps focus on a control in the panel, also at the last passage.
+  await panel.getByRole("button", { name: "Next passage" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toContainText(/Passage 2 of/);
+  expect(await focusInPanel()).toBe(true);
+  // Tab never reaches the page behind the panel. (A modal dialog may pass focus to the browser's own toolbar, which
+  // the page sees as <body>; the page's own controls stay inert.)
+  const focusBehind = () => page.evaluate(() => {
+    const el = document.activeElement;
+    return !!el && el !== document.body && !el.closest("dialog, [role=dialog]");
+  });
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    expect(await focusBehind()).toBe(false);
+  }
+});

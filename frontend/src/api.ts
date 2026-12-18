@@ -11,8 +11,9 @@ export type Fields = { document_type: string; title: string; parties: string[]; 
 export type Insights = { executive_summary: string; recommendations: string[]; open_questions: string[] };
 export type Check = { id: string; label: string; status: "pass" | "warn" | "fail"; detail: string };
 export type Report = { id: string; document_id: string; job_id: string; filename: string; document_type: string; summary: string; structured: { fields: Fields; insights: Insights; checks?: Check[] }; markdown: string; created_at: string };
-export type Citation = { ref: number; document_id: string; filename: string; page: number | null; chunk: number; score: number; snippet: string };
+export type Citation = { ref: number; document_id: string; filename: string; page: number | null; chunk: number; score: number; snippet: string; sentence?: string };
 export type Answer = { id: string; thread_id: string | null; question: string; answer: string; citations: Citation[]; model: string; tier: string; cached: boolean; tokens: number; cost_usd: number };
+export type Passage = { document_id: string; filename: string; page: number | null; idx: number; text: string; prev_idx: number | null; next_idx: number | null; total: number };
 export type Turn = { question: string; answer: string };
 export type Health = { status: string; llm_provider: string; fast_model: string; smart_model: string; worker: "server" | "client"; ocr: boolean; redact_pii: boolean };
 export type Difference = { topic: string; document_a: string; document_b: string; significance: "high" | "medium" | "low" };
@@ -115,6 +116,8 @@ export const api = {
     link.click();
     URL.revokeObjectURL(url);
   },
+  passage: (documentId: string, idx: number) =>
+    request<Passage>(`/api/documents/${encodeURIComponent(documentId)}/chunks/${idx}`),
   ask: (question: string, document_ids: string[], thread_id: string | null = null, history: Turn[] = []) =>
     request<Answer>("/api/qa", { method: "POST", body: JSON.stringify({ question, document_ids, thread_id, history }) }),
   /** Streams the answer: onDelta receives text as the model writes it; resolves with the saved answer. */

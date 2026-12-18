@@ -69,7 +69,7 @@ Each step writes its status (`pending`, `running`, `completed`, `failed`, `skipp
 2. Rank them with BM25 and with cosine similarity, then fuse the two rankings (RRF, k = 60).
 3. Number the top passages `[1]...[n]` and send them to the model inside `<context>` tags, instructing it to cite passage numbers and to say when the answer is not in the context.
 4. Factual questions go to the fast tier; analytical ones (compare, why, risk, recommend...) go to the smart tier.
-5. Return the answer with citations: file, page, chunk, relevance and the most relevant part of the chunk.
+5. Return the answer with citations: file, page, chunk, relevance, the most relevant part of the chunk and its best-matching sentence. In the app each `[n]` is a button that loads the full chunk from `GET /api/documents/{id}/chunks/{idx}` (owner-only) and highlights that sentence.
 
 ## 6. Data model
 
