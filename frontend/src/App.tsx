@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { api, ApiError, session, type Answer, type Comparison, type Doc, type Health, type LLMSettings, type Report, type Usage } from "./api";
+import { api, ApiError, session, type Answer, type Comparison, type Doc, type Health, type Check, type LLMSettings, type Report, type Usage } from "./api";
 
 type View = "documents" | "ask" | "compare" | "usage" | "settings";
 
@@ -11,6 +11,7 @@ const STEP_LABELS: Record<string, string> = {
   extract_text: "Extract text",
   chunk_and_index: "Chunk & index",
   extract_fields: "Extract fields",
+  run_checks: "Run checks",
   summarize: "Summarize",
   generate_insights: "Insights",
   build_report: "Build report",
@@ -313,7 +314,11 @@ function DocumentDetail({ doc, refresh, onDeleted }: { doc: Doc; refresh: () => 
     if (doc.report_id) api.report(doc.report_id).then(setReport).catch((e) => setError(errorText(e)));
   }, [doc.report_id]);
 
-  const html = useMemo(() => (report ? DOMPurify.sanitize(marked.parse(report.markdown, { async: false }) as string) : ""), [report]);
+  // The checks panel shows the checks, so the in-app report drops its copy of the table (downloads keep it).
+  const html = useMemo(
+    () => (report ? DOMPurify.sanitize(marked.parse(report.markdown.replace(/^## Checks\n[\s\S]*?(?=^## )/m, ""), { async: false }) as string) : ""),
+    [report],
+  );
 
   const remove = async () => {
     if (!confirm(`Delete ${doc.filename} and its report? This cannot be undone.`)) return;
@@ -353,6 +358,7 @@ function DocumentDetail({ doc, refresh, onDeleted }: { doc: Doc; refresh: () => 
 
       {report && (
         <>
+          <ChecksPanel checks={report.structured.checks} />
           <div className="subtabs">
             <button className={tab === "report" ? "tab active" : "tab"} onClick={() => setTab("report")}>Report</button>
             <button className={tab === "fields" ? "tab active" : "tab"} onClick={() => setTab("fields")}>Structured data</button>
@@ -376,6 +382,37 @@ function Pipeline({ job }: { job: NonNullable<Doc["latest_job"]> }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+const CHECK_ORDER = { fail: 0, warn: 1, pass: 2 } as const;
+const CHECK_WORDS = { pass: "Pass", warn: "Warning", fail: "Fail" } as const;
+
+function ChecksPanel({ checks }: { checks?: Check[] }) {
+  if (!checks?.length) return null;
+  const count = (status: Check["status"]) => checks.filter((c) => c.status === status).length;
+  const summary = [
+    count("pass") && `${count("pass")} passed`,
+    count("warn") && `${count("warn")} ${count("warn") === 1 ? "warning" : "warnings"}`,
+    count("fail") && `${count("fail")} failed`,
+  ].filter(Boolean).join(" · ");
+  const rows = [...checks].sort((a, b) => CHECK_ORDER[a.status] - CHECK_ORDER[b.status]);
+  return (
+    <section className="checks" aria-label="Automatic checks">
+      <div className="checks-head">
+        <h3>Automatic checks</h3>
+        <span className="muted small">{summary}</span>
+      </div>
+      <ul>
+        {rows.map((c) => (
+          <li key={c.id} className={`check ${c.status}`}>
+            <span className={`check-badge ${c.status}`}>{CHECK_WORDS[c.status]}</span>
+            <span className="check-label">{c.label}</span>
+            <span className="check-detail">{c.detail}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

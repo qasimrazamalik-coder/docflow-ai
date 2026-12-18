@@ -47,15 +47,16 @@ sequenceDiagram
   participant D as Database
   U->>A: POST /api/documents (file)
   A->>A: size check, content-type check, safe name
-  A->>D: document + job (6 pending steps)
+  A->>D: document + job (7 pending steps)
   A-->>U: 201 document, job queued
   A->>W: run in background (locally) or step by step via /advance (serverless)
   W->>W: 1 extract_text (per page)
   W->>D: 2 chunk_and_index (chunks + vectors)
   W->>R: 3 extract_fields (fast tier, JSON schema)
-  W->>R: 4 summarize (fast tier)
-  W->>R: 5 generate_insights (smart tier, summary + fields only)
-  W->>D: 6 build_report (Markdown + JSON)
+  W->>R: 4 run_checks (fast tier extracts typed fields; Python decides pass/warn/fail)
+  W->>R: 5 summarize (fast tier)
+  W->>R: 6 generate_insights (smart tier, summary + fields only)
+  W->>D: 7 build_report (Markdown + JSON)
   U->>A: GET /api/documents/{id} (polling)
   A-->>U: step statuses, then report id
 ```
