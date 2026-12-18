@@ -33,7 +33,7 @@ from .ingestion import IngestionError, detect_type, safe_filename
 from .llm import AIRouter, OpenAICompatibleClient, ProviderError, Usage, fence
 from .pipeline import advance, initial_steps, now, run_pipeline
 from .report import render_docx, render_pdf
-from .retrieval import IndexedChunk, best_snippet, candidate_ids, get_embedder, hybrid_search, query_vector
+from .retrieval import IndexedChunk, best_sentence, best_snippet, candidate_ids, get_embedder, hybrid_search, query_vector
 from .schemas import (
     AnswerResponse,
     Citation,
@@ -554,6 +554,7 @@ def _retrieve(body: QuestionRequest, owner: str, cfg: Settings) -> tuple[list[Ci
             chunk=h.chunk.idx,
             score=h.score,
             snippet=best_snippet(h.chunk.text, body.question),
+            sentence=best_sentence(h.chunk.text, body.question),
         )
         for i, h in enumerate(hits)
     ]

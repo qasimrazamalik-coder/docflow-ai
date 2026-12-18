@@ -186,6 +186,21 @@ def best_snippet(text: str, query: str, width: int = 420) -> str:
     return ("... " if start > 0 else "") + snippet + (" ..." if start + width < len(text) else "")
 
 
+def best_sentence(text: str, query: str, max_chars: int = 300) -> str:
+    """The sentence of a chunk that shares the most terms with the query, so the citation panel can highlight it.
+    Sentences end at . ! or ? followed by whitespace, so amounts such as 7,506.00 stay whole."""
+    q_terms = set(tokenize(query))
+    best, best_score = "", -1
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        score = len(q_terms & set(tokenize(sentence)))
+        if score > best_score:
+            best, best_score = sentence, score
+    return best[:max_chars].strip()
+
+
 # ---- Postgres: search inside the database ----------------------------------------------------------------------
 # On Postgres the API does not load every chunk a user owns for each question. Full-text search (and pgvector, when
 # the extension is available) pick a few dozen candidate chunks in the database; hybrid_search then ranks only those.

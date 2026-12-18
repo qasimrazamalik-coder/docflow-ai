@@ -57,6 +57,7 @@ class Citation(BaseModel):
     chunk: int
     score: float
     snippet: str
+    sentence: str = ""  # the cited sentence, highlighted in the passage panel; empty on answers saved earlier
 
 
 class LoginRequest(BaseModel):
