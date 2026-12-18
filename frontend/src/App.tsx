@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { api, ApiError, session, type Answer, type Comparison, type Doc, type Health, type LLMSettings, type Report, type Usage } from "./api";
+import { api, ApiError, session, type Answer, type Citation, type Comparison, type Doc, type Health, type LLMSettings, type Passage, type Report, type Usage } from "./api";
+import { linkCitations, markSentence } from "./citations";
 
 type View = "documents" | "ask" | "compare" | "usage" | "settings";
 
@@ -433,6 +434,13 @@ function AskView({ docs }: { docs: Doc[] }) {
   const [error, setError] = useState("");
   const [thread, setThread] = useState<Answer[]>([]); // the current conversation, oldest first
   const [live, setLive] = useState<{ question: string; text: string } | null>(null);
+  const [source, setSource] = useState<{ citation: Citation; from: HTMLElement; answerId: string } | null>(null);
+
+  const openRef = (a: Answer) => (e: React.MouseEvent<HTMLDivElement>) => {
+    const button = (e.target as HTMLElement).closest<HTMLButtonElement>(".cite-ref");
+    const citation = button && a.citations.find((c) => String(c.ref) === button.dataset.ref);
+    if (button && citation) setSource({ citation, from: button, answerId: a.id });
+  };
 
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -520,9 +528,13 @@ function AskView({ docs }: { docs: Doc[] }) {
         </div>
       )}
       {[...thread].reverse().map((a) => (
-        <div className="card answer" key={a.id}>
+        <div className="card answer" key={a.id} data-answer-id={a.id}>
           <h3>{a.question}</h3>
-          <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(a.answer) }} />
+          <div
+            className="markdown"
+            onClick={openRef(a)}
+            dangerouslySetInnerHTML={{ __html: linkCitations(renderMarkdown(a.answer), new Set(a.citations.map((c) => c.ref))) }}
+          />
           <div className="meta">
             <span className="pill">{a.model}</span>
             <span className="muted small">{a.cached ? "served from cache · 0 tokens" : `${a.tokens.toLocaleString()} tokens · $${a.cost_usd.toFixed(5)}`}</span>
@@ -532,8 +544,17 @@ function AskView({ docs }: { docs: Doc[] }) {
             {a.citations.map((c) => (
               <li key={c.ref}>
                 <div className="cite-head">
-                  <strong>[{c.ref}]</strong> {c.filename}
-                  {c.page ? `, page ${c.page}` : ""} <span className="muted small">· chunk {c.chunk} · relevance {Math.round(c.score * 100)}%</span>
+                  <button
+                    type="button"
+                    className="cite-source"
+                    aria-label={`Source ${c.ref}: open the passage in ${c.filename}`}
+                    data-ref={c.ref}
+                    onClick={(e) => setSource({ citation: c, from: e.currentTarget, answerId: a.id })}
+                  >
+                    [{c.ref}] {c.filename}
+                    {c.page ? `, page ${c.page}` : ""}
+                  </button>{" "}
+                  <span className="muted small">· chunk {c.chunk} · relevance {Math.round(c.score * 100)}%</span>
                 </div>
                 <blockquote>{c.snippet}</blockquote>
               </li>
@@ -541,6 +562,105 @@ function AskView({ docs }: { docs: Doc[] }) {
           </ol>
         </div>
       ))}
+      {source && (
+        <PassagePanel
+          citation={source.citation}
+          onClose={() => {
+            const { from, citation, answerId } = source;
+            setSource(null);
+            // The answer may have re-rendered while the panel was open: focus the same button by its place if needed.
+            requestAnimationFrame(() => {
+              const card = from.isConnected ? null : document.querySelector(`[data-answer-id="${CSS.escape(answerId)}"]`);
+              const target = from.isConnected ? from : card?.querySelector<HTMLElement>(`.${from.classList[0]}[data-ref="${citation.ref}"]`);
+              target?.focus();
+            });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function PassagePanel({ citation, onClose }: { citation: Citation; onClose: () => void }) {
+  const [idx, setIdx] = useState(citation.chunk);
+  const [state, setState] = useState<{ kind: "loading" } | { kind: "ok"; passage: Passage } | { kind: "gone" } | { kind: "error"; text: string }>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const markRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  useEffect(() => {
+    let alive = true;
+    setState({ kind: "loading" });
+    api.passage(citation.document_id, idx).then(
+      (passage) => alive && setState({ kind: "ok", passage }),
+      (err) => alive && setState(err instanceof ApiError && err.status === 404 ? { kind: "gone" } : { kind: "error", text: errorText(err) }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [citation.document_id, idx, attempt]);
+  useEffect(() => {
+    markRef.current?.scrollIntoView({ block: "center" });
+  }, [state]);
+
+  const passage = state.kind === "ok" ? state.passage : null;
+  const marked = passage && idx === citation.chunk ? markSentence(passage.text, citation.sentence ?? "", citation.snippet) : null;
+  const where = `${citation.filename}${(passage?.page ?? citation.page) ? `, page ${passage?.page ?? citation.page}` : ""}`;
+
+  return (
+    <div className="passage-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <section className="passage-panel" role="dialog" aria-modal="true" aria-labelledby="passage-title">
+        <div className="passage-head">
+          <h3 id="passage-title">Source passage — {where}</h3>
+          <button ref={closeRef} type="button" className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {passage && (
+          <p className="muted small">
+            Passage {passage.idx + 1} of {passage.total}
+            {idx !== citation.chunk ? " · not the cited passage" : ""}
+          </p>
+        )}
+        <div className="passage-body">
+          {state.kind === "loading" && <p className="muted">Loading the passage...</p>}
+          {state.kind === "gone" && <p className="muted">This passage is no longer available.</p>}
+          {state.kind === "error" && (
+            <p className="error">
+              {state.text}{" "}
+              <button type="button" className="ghost" onClick={() => setAttempt((n) => n + 1)}>
+                Retry
+              </button>
+            </p>
+          )}
+          {passage &&
+            (marked ? (
+              <p className="passage-text">
+                {marked.before}
+                <mark ref={markRef}>{marked.mark}</mark>
+                {marked.after}
+              </p>
+            ) : (
+              <p className="passage-text">{passage.text}</p>
+            ))}
+        </div>
+        <div className="passage-nav">
+          <button type="button" className="ghost" disabled={passage?.prev_idx == null} onClick={() => passage?.prev_idx != null && setIdx(passage.prev_idx)}>
+            Previous passage
+          </button>
+          <button type="button" className="ghost" disabled={passage?.next_idx == null} onClick={() => passage?.next_idx != null && setIdx(passage.next_idx)}>
+            Next passage
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

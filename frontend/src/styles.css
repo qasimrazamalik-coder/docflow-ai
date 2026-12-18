@@ -155,3 +155,17 @@ select { font: inherit; width: 100%; padding: .55rem .7rem; border: 1px solid va
 .impact.medium { background: var(--warn-soft); color: var(--warn); }
 .impact.low { background: var(--ok-soft); color: var(--ok); }
 @media (max-width: 600px) { .compare-row { grid-template-columns: 1fr; } .compare-table { min-width: 34rem; } }
+
+/* Clickable citations and the source passage panel */
+.cite-ref { display: inline-block; min-width: 1.5em; padding: 0 .3em; margin: 0 .05em; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font: inherit; font-size: .78em; font-weight: 600; line-height: 1.5; vertical-align: .1em; cursor: pointer; }
+.cite-ref:hover, .cite-ref:focus-visible { background: var(--accent); color: #fff; }
+.cite-source { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.passage-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(22, 25, 31, .35); display: flex; justify-content: flex-end; }
+.passage-panel { width: min(440px, 100%); height: 100%; background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px rgba(0, 0, 0, .08); padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: .5rem; }
+.passage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.passage-head h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.passage-body { flex: 1; overflow-y: auto; }
+.passage-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .92rem; line-height: 1.6; margin: 0; }
+.passage-text mark { background: var(--warn-soft); color: inherit; padding: .05em .1em; border-radius: 3px; box-shadow: 0 0 0 1px #f0c36a; }
+.passage-nav { display: flex; justify-content: space-between; gap: .5rem; padding-top: .5rem; border-top: 1px solid var(--border); }
+@media (max-width: 1023px) { .passage-panel { width: 100%; border-left: 0; } }

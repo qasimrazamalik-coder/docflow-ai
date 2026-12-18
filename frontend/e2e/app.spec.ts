@@ -77,3 +77,21 @@ test("page has no horizontal overflow", async ({ page }) => {
     expect(overflow, `${tab} overflows by ${overflow}px`).toBeLessThanOrEqual(0);
   }
 });
+
+test("a citation opens its source passage", async ({ page }) => {
+  await signIn(page);
+  await uploadSample(page, "q4-marketing-review-notes.txt");
+  await page.getByRole("button", { name: "Ask documents" }).click();
+  await page.getByLabel("Question").fill("What paid media budget was proposed for Q1 2027?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const answer = page.locator(".answer").first();
+  await expect(answer).toContainText("45,000");
+  const ref = answer.getByRole("button", { name: "Source 1" }).first();
+  await ref.click();
+  const panel = page.getByRole("dialog", { name: /q4-marketing-review-notes\.txt/ });
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("mark")).toContainText("45,000");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(ref).toBeFocused();
+});
