@@ -2,8 +2,8 @@
 
 from datetime import date
 
-from app.checks import check_invoice, parse_date
-from app.schemas import InvoiceFields, LineItem
+from app.checks import check_contract, check_invoice, check_meeting, parse_date
+from app.schemas import ContractFields, InvoiceFields, LineItem, MeetingAction, MeetingFields
 
 
 def _status(checks, check_id):
@@ -61,3 +61,45 @@ def test_due_date_past_warns():
     c = _status(check_invoice(_northwind(), date(2027, 1, 5)), "due_date")
     assert c.status == "warn"
     assert "has passed" in c.detail
+
+
+TODAY = date(2026, 12, 18)
+
+
+def test_contract_renewal_deadline():
+    f = ContractFields(start_date="5 November 2026", term_months=12, auto_renews=True, notice_period_days=60)
+    c = _status(check_contract(f, TODAY), "renewal")
+    assert c.status == "warn"
+    assert c.detail == "Auto-renews on 5 Nov 2027; give notice by 6 Sep 2027."
+
+
+def test_contract_no_law_warns():
+    checks = check_contract(ContractFields(), TODAY)
+    assert [c.id for c in checks] == ["term", "renewal", "termination_fee", "governing_law", "signatories"]
+    for cid in ("term", "governing_law", "signatories"):
+        assert _status(checks, cid).status == "warn"
+
+
+def test_contract_termination_fee_warns():
+    assert _status(check_contract(ContractFields(termination_fee="$5,000"), TODAY), "termination_fee").status == "warn"
+    assert _status(check_contract(ContractFields(), TODAY), "termination_fee").status == "pass"
+
+
+def test_meeting_missing_owners():
+    actions = [MeetingAction(task=f"t{i}", owner="Sam" if i < 2 else "") for i in range(5)]
+    c = _status(check_meeting(MeetingFields(action_items=actions)), "owners")
+    assert c.status == "warn"
+    assert c.detail == "3 of 5 action items have no owner."
+
+
+def test_meeting_all_complete_passes():
+    actions = [MeetingAction(task="a", owner="Sam", due_date="1 Jan 2027"),
+               MeetingAction(task="b", owner="Ali", due_date="2 Jan 2027")]
+    checks = check_meeting(MeetingFields(action_items=actions))
+    assert [c.status for c in checks] == ["pass", "pass"]
+
+
+def test_meeting_no_actions_warns():
+    checks = check_meeting(MeetingFields())
+    assert [c.id for c in checks] == ["owners", "due_dates"]
+    assert all(c.status == "warn" for c in checks)

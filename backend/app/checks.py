@@ -7,9 +7,10 @@ cannot be talked into a different answer by the document text.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import calendar
+from datetime import date, datetime, timedelta
 
-from .schemas import Check, InvoiceFields
+from .schemas import Check, ContractFields, InvoiceFields, MeetingFields
 
 TOLERANCE = 0.01
 _DATE_FORMATS = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y")
@@ -116,3 +117,83 @@ def check_invoice(f: InvoiceFields, today: date) -> list[Check]:
         checks.append(Check(id="due_date", label="Due date", status="pass",
                             detail=f"Due {fmt_date(due)}, {(due - today).days} days from today."))
     return checks
+
+
+def add_months(d: date, months: int) -> date:
+    """d plus whole months, day clamped to the target month's length."""
+    index = d.month - 1 + months
+    year, month = d.year + index // 12, index % 12 + 1
+    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
+
+
+def contract_end(f: ContractFields) -> date | None:
+    end = parse_date(f.end_date)
+    if end is None and f.term_months:
+        start = parse_date(f.start_date)
+        if start is not None:
+            end = add_months(start, f.term_months)
+    return end
+
+
+def check_contract(f: ContractFields, today: date) -> list[Check]:
+    checks: list[Check] = []
+    start, end = parse_date(f.start_date), contract_end(f)
+
+    if end is None:
+        checks.append(Check(id="term", label="Term", status="warn",
+                            detail="Could not work out when the contract ends."))
+    elif end < today:
+        checks.append(Check(id="term", label="Term", status="warn", detail=f"The term ended on {fmt_date(end)}."))
+    else:
+        span = f"{fmt_date(start)} to {fmt_date(end)}" if start else f"until {fmt_date(end)}"
+        checks.append(Check(id="term", label="Term", status="pass", detail=f"Runs {span}."))
+
+    if f.auto_renews is False:
+        checks.append(Check(id="renewal", label="Renewal", status="pass", detail="Does not renew automatically."))
+    elif f.auto_renews is None:
+        checks.append(Check(id="renewal", label="Renewal", status="warn", detail="No renewal terms found."))
+    elif end is None:
+        checks.append(Check(id="renewal", label="Renewal", status="warn",
+                            detail="Renews automatically, but the end date is unclear."))
+    else:
+        detail = f"Auto-renews on {fmt_date(end)}"
+        if f.notice_period_days:
+            detail += f"; give notice by {fmt_date(end - timedelta(days=f.notice_period_days))}"
+        checks.append(Check(id="renewal", label="Renewal", status="warn", detail=detail + "."))
+
+    if f.termination_fee:
+        checks.append(Check(id="termination_fee", label="Termination fee", status="warn",
+                            detail=f"Ending early costs {f.termination_fee}."))
+    else:
+        checks.append(Check(id="termination_fee", label="Termination fee", status="pass",
+                            detail="No termination fee found."))
+
+    if f.governing_law:
+        checks.append(Check(id="governing_law", label="Governing law", status="pass", detail=f.governing_law))
+    else:
+        checks.append(Check(id="governing_law", label="Governing law", status="warn",
+                            detail="No governing law clause found."))
+
+    if len(f.signatories) >= 2:
+        checks.append(Check(id="signatories", label="Signatories", status="pass", detail=", ".join(f.signatories)))
+    else:
+        checks.append(Check(id="signatories", label="Signatories", status="warn",
+                            detail="Fewer than two signatories found." if f.signatories else "No signatories found."))
+    return checks
+
+
+def check_meeting(f: MeetingFields) -> list[Check]:
+    items = f.action_items
+    if not items:
+        return [Check(id="owners", label="Owners", status="warn", detail="No action items found."),
+                Check(id="due_dates", label="Due dates", status="warn", detail="No action items found.")]
+    n = len(items)
+    no_owner = sum(1 for a in items if not a.owner.strip())
+    no_due = sum(1 for a in items if not a.due_date.strip())
+    noun = "action item has" if n == 1 else "action items have"
+    return [
+        Check(id="owners", label="Owners", status="warn" if no_owner else "pass",
+              detail=f"{no_owner} of {n} {noun} no owner." if no_owner else f"All {n} action items have an owner."),
+        Check(id="due_dates", label="Due dates", status="warn" if no_due else "pass",
+              detail=f"{no_due} of {n} {noun} no due date." if no_due else f"All {n} action items have a due date."),
+    ]
