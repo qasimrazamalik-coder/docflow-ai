@@ -12,12 +12,12 @@ All AI calls go through one place, `AIRouter.run` in `backend/app/llm.py`. That 
 | Q&A, factual | fast | "What is the total?" needs retrieval, not reasoning. |
 | Q&A, analytical | smart | Questions with compare, why, risk, recommend, explain, evaluate, or long questions. |
 
-Default models on Groq's free tier: `llama-3.1-8b-instant` (fast) and `llama-3.3-70b-versatile` (smart). Prices in settings are used for estimates and can be changed per provider.
+Default models on Groq's free tier: `openai/gpt-oss-20b` (fast) and `openai/gpt-oss-120b` (smart). Prices in settings are used for estimates and can be changed per provider.
 
 ## 2. Token consumption controls
 
 - **Input trimming.** Prompts are capped at `DOCFLOW_LLM_MAX_INPUT_TOKENS` (6,000 by default). Long documents keep the first 75% and last 25% of the allowed length, because titles, parties and totals usually sit at the start and end.
-- **Output cap.** `max_tokens` is fixed (900 by default).
+- **Output cap.** `max_tokens` is fixed (2048 by default; gpt-oss models spend part of it on hidden reasoning, and 900 cut JSON replies short).
 - **Retrieval, not stuffing.** Q&A sends only the top passages (6 by default), never whole documents.
 - **Compact second pass.** The expensive insights step never sees the raw document.
 - **Low temperature (0.1)** keeps outputs short and consistent, which also makes caching more effective.

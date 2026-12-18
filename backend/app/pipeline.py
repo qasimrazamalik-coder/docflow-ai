@@ -124,8 +124,14 @@ def run_pipeline(
             job_id=job_id,
             schema=ExtractedInfo,
             prompt=(
-                "Extract the structured fields from this business document. Use empty lists when a field is absent. "
-                "Quote amounts and dates exactly as written.\n\n<document>\n" + text + "\n</document>"
+                "Extract the structured fields from this business document and fill every field of the schema:\n"
+                "- title: a specific title, with the document number when there is one (e.g. 'Invoice INV-123').\n"
+                "- dates: calendar dates only (e.g. '5 November 2026'), not durations such as '30 days'.\n"
+                "- key_points: the 3-6 facts a manager most needs (totals, terms, decisions, results).\n"
+                "- action_items: things someone must do, with the owner and deadline when the text gives them.\n"
+                "- risks: penalties, deadlines that could be missed, liabilities, obligations or problems raised.\n"
+                "Use an empty list only when the document has nothing of that kind. Quote amounts and dates exactly "
+                "as written.\n\n<document>\n" + text + "\n</document>"
             ),
             local_fn=lambda: local_ai.extract(text),
         )
@@ -140,7 +146,8 @@ def run_pipeline(
             job_id=job_id,
             prompt=(
                 "Write a 4-6 sentence executive summary of this document for a busy manager. Plain prose, no "
-                "headings.\n\n<document>\n" + text + "\n</document>"
+                "headings. State figures and terms exactly as the document does; add no qualifiers or details it "
+                "does not contain.\n\n<document>\n" + text + "\n</document>"
             ),
             local_fn=lambda: local_ai.summarize(text),
         )

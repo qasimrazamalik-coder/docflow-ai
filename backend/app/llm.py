@@ -12,6 +12,7 @@ Every AI call goes through `AIRouter.run`, which:
 import hashlib
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -127,7 +128,11 @@ class OpenAICompatibleClient:
                 time.sleep(float(response.headers.get("retry-after", 1.5 * (attempt + 1))))
                 continue
             if response.status_code >= 400:
-                raise ProviderError(f"provider returned HTTP {response.status_code}")
+                code = _error_code(response)
+                # Groq rejects a JSON-mode reply that is not valid JSON with a 400; a new sample usually passes.
+                if code == "json_validate_failed" and attempt < 1:
+                    continue
+                raise ProviderError(f"provider returned HTTP {response.status_code}" + (f" ({code})" if code else ""))
             data = response.json()
             content = data["choices"][0]["message"].get("content") or ""
             usage = data.get("usage") or {}
@@ -260,7 +265,7 @@ class AIRouter:
         else:
             try:
                 result, usage = self._remote(state, tier, model, prompt, schema)
-            except (ProviderError, ValidationError, ValueError, KeyError) as exc:
+            except (ProviderError, ValidationError, ValueError, KeyError, IndexError, TypeError) as exc:
                 log.warning("AI task %s fell back to local engine: %s", task, exc)
                 result = local_fn()
                 usage = Usage(
@@ -284,20 +289,28 @@ class AIRouter:
             raise ProviderError("no remote provider configured")
         system = SYSTEM_GUARD
         if schema is not None:
+            shown = schema.model_json_schema()
+            # Models treat fields with defaults as optional and drop them; ask for every field explicitly.
+            for node in (shown, *shown.get("$defs", {}).values()):
+                node["required"] = list(node.get("properties", {}))
             system += "\nRespond with one JSON object only, matching this JSON schema:\n" + json.dumps(
-                schema.model_json_schema(), separators=(",", ":")
+                shown, separators=(",", ":")
             )
         total_in = total_out = 0
         last_error: Exception | None = None
-        for _ in range(2):  # one retry on invalid JSON
+        for _ in range(2):  # one retry on an empty reply or invalid JSON
             content, pin, pout = state.remote.chat(
                 model, system, prompt, schema is not None, state.settings.llm_max_output_tokens
             )
+            content = _clean_text(content)
             total_in += pin
             total_out += pout
             if schema is None:
                 result: Any = content.strip()
-                break
+                if result:
+                    break
+                last_error = ProviderError("empty reply")
+                continue
             try:
                 result = schema.model_validate_json(_strip_fences(content))
                 break
@@ -305,6 +318,8 @@ class AIRouter:
                 last_error = exc
                 prompt += "\n\nYour previous reply was not valid JSON for the schema. Return only the JSON object."
         else:
+            if schema is None:
+                raise ProviderError("provider returned an empty reply twice")
             raise ValueError(f"invalid structured output: {last_error}")
         usage = Usage(
             model=model,
@@ -331,6 +346,24 @@ class AIRouter:
                     cached=usage.cached,
                 )
             )
+
+
+_CHAR_FIXES = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u202f": " ", "\u2009": " "})
+_CJK_CITATION = re.compile(r"\u3010(\d+)(?:\u2020[^\u3011]*)?\u3011")
+
+
+def _clean_text(content: str) -> str:
+    """Normalise model typography: unusual hyphens and spaces, and 【1】-style citation marks become [1]."""
+    return _CJK_CITATION.sub(r"[\1]", content.translate(_CHAR_FIXES))
+
+
+def _error_code(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+        error = (body.get("error") if isinstance(body, dict) else None) or {}
+        return str(error.get("code") or "") if isinstance(error, dict) else ""
+    except ValueError:
+        return ""
 
 
 def _strip_fences(content: str) -> str:

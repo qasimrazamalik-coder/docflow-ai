@@ -7,7 +7,7 @@ Assignment MVP for Smart AI Marketing Lab: upload PDF/DOCX/TXT, extract text and
 
 ## Commands
 - Backend: `cd backend && pip install -r requirements-dev.txt && uvicorn app.main:app --reload --port 8000`
-- Tests: `cd backend && pytest -q` (all 51 must pass; they run offline)
+- Tests: `cd backend && pytest -q` (all 59 must pass; they run offline)
 - Frontend: `cd frontend && npm install && npm run dev` (proxies /api to :8000)
 - Build check: `cd frontend && npm run build`
 - Samples: `python scripts/make_samples.py` (needs reportlab)

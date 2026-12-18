@@ -1,6 +1,6 @@
 # PLAN.md: remaining work
 
-Status: the MVP is built and tested offline (51 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
+Status: the MVP is built and tested offline (59 tests passing, frontend builds, UI checked at desktop and mobile widths). The phases below need your machine, your accounts or a real API key. Do them in order, one per Claude Code session.
 
 ## Phase 1: Local run and GitHub (about 30 min)
 - [x] Unzip into a folder, `git init`, first commit.
@@ -10,11 +10,11 @@ Status: the MVP is built and tested offline (51 tests passing, frontend builds, 
 - [x] Check that CI is green on GitHub Actions.
 
 ## Phase 2: Real LLM (about 1-2 h)
-- [ ] Add a free Groq key to `backend/.env` (`DOCFLOW_LLM_PROVIDER=openai_compatible`).
-- [ ] Process the three samples. Read each report: are fields correct, is the summary fluent, are citations right?
-- [ ] Fix prompt or schema issues in `pipeline.py` and `main.py` (the answer prompt). Keep the tests offline.
-- [ ] Ask 5 questions in the UI, including one not answerable from the documents; it must say so.
-- [ ] Check the Usage page shows real tokens, cost and a cache hit.
+- [x] Add a free Groq key (saved encrypted through the AI settings page; works the same as `backend/.env`). Groq retired the Llama defaults, so the defaults are now `openai/gpt-oss-20b` (fast) and `openai/gpt-oss-120b` (smart).
+- [x] Process the three samples. Read each report: are fields correct, is the summary fluent, are citations right?
+- [x] Fix prompt or schema issues in `pipeline.py` and `main.py` (the answer prompt). Keep the tests offline. Fixed: output cap raised to 2048 (gpt-oss reasoning used most of 900, so JSON was cut off and extraction fell back to the offline engine); every schema field is now required in the prompt; Groq `json_validate_failed` and empty replies are retried; key points, action items, risks, title and dates are spelled out in the extract prompt; model typography (non-breaking hyphens, `【1】` citations) is normalised; Q&A returns only the passages the answer cites.
+- [x] Ask 5 questions in the UI, including one not answerable from the documents; it must say so.
+- [x] Check the Usage page shows real tokens, cost and a cache hit.
 
 ## Phase 3: Deploy (about 1 h)
 - [x] API on Vercel (project `docflow-api`, root `backend`, region `arn1`) with Supabase Postgres. New demo passwords and `DOCFLOW_LLM_SETTINGS_EDITORS` set as Vercel secrets. See `docs/DEPLOYMENT.md`. (Hugging Face Docker Spaces need PRO; Render needs a card.)

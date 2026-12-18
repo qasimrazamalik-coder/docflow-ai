@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import re
 import time
 import uuid
 from functools import lru_cache
@@ -437,6 +438,24 @@ def download_report(report_id: str, user: CurrentUser, format: Literal["md", "js
 # ---- question answering -------------------------------------------------------------------------------------------
 
 
+_DECLINES = ("the selected documents do not answer", "i could not find this in the selected documents")
+
+
+def cited_only(citations: list[Citation], answer: str) -> list[Citation]:
+    """Keep the passages the answer cites as [n]; none when it declines; all when it cites nothing."""
+    refs: set[int] = set()
+    for group in re.findall(r"\[(\d+(?:\s*[,\u2013-]\s*\d+)*)\]", answer):
+        for part in group.split(","):
+            ends = [int(n) for n in re.findall(r"\d+", part)]
+            refs.update(range(ends[0], ends[-1] + 1) if 0 <= ends[-1] - ends[0] < 50 else ends)
+    refs &= {c.ref for c in citations}
+    if refs:
+        return [c for c in citations if c.ref in refs]
+    if answer.strip().lower().startswith(_DECLINES):
+        return []
+    return citations
+
+
 @app.post("/api/qa", response_model=AnswerResponse, tags=["qa"])
 def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: Router) -> AnswerResponse:
     owner = user["email"]
@@ -492,11 +511,13 @@ def ask(body: QuestionRequest, user: RateLimitedUser, cfg: SettingsDep, router: 
         prefer="smart" if analytical else "fast",
         prompt=(
             "Answer the question using only the numbered context passages. Cite every claim with its passage "
-            "number in square brackets, like [1]. If the context does not contain the answer, say so plainly.\n\n"
+            "number in square brackets, like [1]. If the context does not contain the answer, reply only: \"The selected "
+            "documents do not answer this question.\"\n\n"
             f"<context>\n{context_block}\n</context>\n\nQuestion: {body.question}"
         ),
         local_fn=lambda: local_ai.answer(body.question, contexts),
     )
+    citations = cited_only(citations, str(answer_text))
     qa_id = str(uuid.uuid4())
     with get_engine().begin() as conn:
         conn.execute(

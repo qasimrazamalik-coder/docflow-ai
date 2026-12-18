@@ -104,3 +104,87 @@ def test_mismatched_embeddings_fall_back_to_keywords():
     other = IndexedChunk("b:0", "b", "b.txt", 0, None, "liability cap", [0.1] * 384)
     hits = hybrid_search("late fee", [old, other], HashedEmbedder(), k=2)
     assert hits and hits[0].chunk.id == "a:0" and hits[0].vector_rank is None
+
+
+def test_model_text_is_normalised():
+    router, _ = make_router(["Net\u201130 terms at 1.5\u202f% per month \u30101\u3011"])
+    result, _ = router.run(task="summarize", owner="g@x", prompt="doc-clean", local_fn=lambda: "unused")
+    assert result == "Net-30 terms at 1.5 % per month [1]"
+
+
+def test_json_validate_failed_400_is_retried():
+    import httpx
+
+    from app.llm import OpenAICompatibleClient
+
+    replies = [
+        httpx.Response(400, json={"error": {"code": "json_validate_failed", "message": "bad json"}}),
+        httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}], "usage": {}}),
+    ]
+    client = OpenAICompatibleClient(Settings(llm_base_url="https://llm.test/v1"))
+    client._client = httpx.Client(
+        base_url="https://llm.test/v1", transport=httpx.MockTransport(lambda request: replies.pop(0))
+    )
+    content, _, _ = client.chat("m", "s", "u", True, 10)
+    assert content == "{}" and not replies
+
+
+def test_schema_shown_to_model_requires_every_field():
+    import json
+
+    router, fake = make_router(['{"document_type": "invoice"}'])
+    seen = {}
+    original = fake.chat
+
+    def recording_chat(model, system, user, json_mode, max_tokens):
+        seen["system"] = system
+        return original(model, system, user, json_mode, max_tokens)
+
+    fake.chat = recording_chat
+    router.run(task="extract", owner="h@x", prompt="doc-req", schema=ExtractedInfo, local_fn=lambda: None)
+    shown = json.loads(seen["system"].split("JSON schema:\n", 1)[1])
+    assert set(shown["required"]) == set(ExtractedInfo.model_json_schema()["properties"])
+
+
+def test_empty_reply_is_retried_then_falls_back():
+    router, fake = make_router(["", "  "])
+    result, usage = router.run(task="summarize", owner="i@x", prompt="doc-empty", local_fn=lambda: "local summary")
+    assert result == "local summary" and usage.tier == "local" and len(fake.calls) == 2
+
+
+def test_empty_reply_retry_can_succeed():
+    router, _ = make_router(["", "A real summary."])
+    result, usage = router.run(task="summarize", owner="j@x", prompt="doc-empty-2", local_fn=lambda: "unused")
+    assert result == "A real summary." and usage.tier == "fast"
+
+
+def test_non_dict_error_body_and_malformed_reply_fall_back():
+    import httpx
+
+    from app.llm import OpenAICompatibleClient
+
+    for reply in (httpx.Response(400, json=["bad"]), httpx.Response(200, json={"choices": []})):
+        router = AIRouter(Settings(llm_provider="local"))
+        client = OpenAICompatibleClient(Settings(llm_base_url="https://llm.test/v1"))
+        client._client = httpx.Client(base_url="https://llm.test/v1", transport=httpx.MockTransport(lambda r, x=reply: x))
+        router.remote = client  # type: ignore[assignment]
+        result, usage = router.run(task="summarize", owner="k@x", prompt=f"doc-{reply.status_code}", local_fn=lambda: "local")
+        assert result == "local" and usage.tier == "local"
+
+
+def test_nested_schema_fields_are_required():
+    import json
+
+    router, fake = make_router(['{"document_type": "invoice"}'])
+    seen = {}
+    original = fake.chat
+
+    def recording_chat(model, system, user, json_mode, max_tokens):
+        seen["system"] = system
+        return original(model, system, user, json_mode, max_tokens)
+
+    fake.chat = recording_chat
+    router.run(task="extract", owner="l@x", prompt="doc-nested", schema=ExtractedInfo, local_fn=lambda: None)
+    shown = json.loads(seen["system"].split("JSON schema:\n", 1)[1])
+    for sub in shown.get("$defs", {}).values():
+        assert set(sub["required"]) == set(sub["properties"])

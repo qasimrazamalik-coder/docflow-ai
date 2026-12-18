@@ -41,11 +41,12 @@ class Settings(BaseSettings):
     llm_provider: str = "local"
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_api_key: str = ""
-    llm_fast_model: str = "llama-3.1-8b-instant"
-    llm_smart_model: str = "llama-3.3-70b-versatile"
+    llm_fast_model: str = "openai/gpt-oss-20b"
+    llm_smart_model: str = "openai/gpt-oss-120b"
     llm_timeout_seconds: float = 45.0
     llm_max_input_tokens: int = 6000
-    llm_max_output_tokens: int = 900
+    # Reasoning models (such as gpt-oss) spend part of this on hidden reasoning before the answer.
+    llm_max_output_tokens: int = 2048
     # Who may change the provider, models and keys in the AI settings page (comma-separated emails, admins only).
     # Empty: any admin in development; nobody in production, so a shared demo admin cannot redirect traffic.
     llm_settings_editors: str = ""

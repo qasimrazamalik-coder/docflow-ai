@@ -59,7 +59,7 @@ sequenceDiagram
   A-->>U: step statuses, then report id
 ```
 
-Each step writes its status (`pending`, `running`, `completed`, `failed`, `skipped`), start and finish times and a one-line detail, such as `type=invoice; 5 key points; model=llama-3.1-8b-instant`. If a step fails, the job records a readable error, later steps are marked `skipped`, and the document shows as failed with a reprocess button.
+Each step writes its status (`pending`, `running`, `completed`, `failed`, `skipped`), start and finish times and a one-line detail, such as `type=invoice; 5 key points; model=openai/gpt-oss-20b`. If a step fails, the job records a readable error, later steps are marked `skipped`, and the document shows as failed with a reprocess button.
 
 ## 5. Question answering
 

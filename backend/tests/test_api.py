@@ -270,3 +270,17 @@ def test_inline_pipeline_finishes_before_the_upload_returns(client):
         assert doc["status"] == "ready", doc
     finally:
         cfg.inline_pipeline = False
+
+
+def test_only_cited_passages_are_returned_as_sources():
+    from app.main import cited_only
+    from app.schemas import Citation
+
+    cites = [Citation(ref=i, document_id="d", filename="f", page=None, chunk=i, score=1.0, snippet="s") for i in (1, 2, 3)]
+    assert [c.ref for c in cited_only(cites, "Total is $7,506.00 [1]. Due 31 December [3].")] == [1, 3]
+    assert cited_only(cites, "The selected documents do not answer this question.") == []
+    assert cited_only(cites, "I could not find this in the selected documents.") == []
+    assert len(cited_only(cites, "An answer the model forgot to cite.")) == 3
+    assert [c.ref for c in cited_only(cites, "A [1, 3]. B [2].")] == [1, 2, 3]
+    assert [c.ref for c in cited_only(cites, "Spans [1-2].")] == [1, 2]
+    assert len(cited_only(cites, "Paid in [2023] only.")) == 3

@@ -62,7 +62,7 @@ def test_save_switches_router_and_never_returns_key(client):
 
     router = get_router()
     assert router.settings.llm_provider == "openai_compatible" and router.settings.llm_api_key == FAKE_KEY
-    assert router.model_for("fast") == "llama-3.1-8b-instant"
+    assert router.model_for("fast") == "openai/gpt-oss-20b"
     assert client.get("/api/health").json()["llm_provider"] == "openai_compatible"
 
     saved = llm_settings.load_saved()
