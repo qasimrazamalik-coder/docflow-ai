@@ -2,7 +2,7 @@
 
 **AI-powered business document processing, retrieval-augmented Q&A and automated report generation.**
 
-**Live demo:** https://docflow-web-rho.vercel.app. Sign in as `reviewer@docflow.ai` (the password is sent with the submission). The live site runs on Vercel with a Supabase Postgres database and the offline engine, so it needs no API key.
+**Live demo:** https://docflow-web-rho.vercel.app. Sign in as `reviewer@docflow.ai` (the password is sent with the submission). The live site runs on Vercel with a Supabase Postgres database and Groq (`openai/gpt-oss-20b` for fast tasks, `openai/gpt-oss-120b` for insights); if Groq is unavailable it falls back to the offline engine.
 
 Upload a PDF, DOCX or TXT file. DocFlow AI extracts its text, indexes it for search, pulls out structured business data (parties, dates, amounts, action items, risks), writes an executive summary, and produces a downloadable business report. You can then ask questions across your documents and get answers that cite the exact passages they come from. Every AI call goes through a cost-aware router that picks the cheapest suitable model, caches repeats and enforces a daily token budget.
 
