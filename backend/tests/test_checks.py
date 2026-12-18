@@ -103,3 +103,41 @@ def test_meeting_no_actions_warns():
     checks = check_meeting(MeetingFields())
     assert [c.id for c in checks] == ["owners", "due_dates"]
     assert all(c.status == "warn" for c in checks)
+
+
+# --- offline extractors on the bundled samples ---
+
+from pathlib import Path  # noqa: E402
+
+from app import local_ai  # noqa: E402
+from app.ingestion import extract_text  # noqa: E402
+
+SAMPLES = Path(__file__).resolve().parents[2] / "samples"
+
+
+def _sample_text(name: str) -> str:
+    return extract_text(name.rsplit(".", 1)[1], (SAMPLES / name).read_bytes()).full_text
+
+
+def test_local_invoice_fields_northwind():
+    f = local_ai.invoice_fields(_sample_text("northwind-invoice.pdf"))
+    assert [li.line_total for li in f.line_items] == [4800, 1200, 950]
+    assert (f.subtotal, f.tax_rate, f.tax_amount, f.total) == (6950, 0.08, 556, 7506)
+    assert f.due_date == "31 December 2026"
+    assert f.invoice_number == "INV-2026-0412"
+
+
+def test_local_contract_fields_msa():
+    f = local_ai.contract_fields(_sample_text("master-services-agreement.docx"))
+    assert "5 November 2026" in f.start_date
+    assert f.term_months == 12
+    assert f.auto_renews is True
+    assert f.notice_period_days == 60
+    assert "England and Wales" in f.governing_law
+
+
+def test_local_meeting_fields_notes():
+    f = local_ai.meeting_fields(_sample_text("q4-marketing-review-notes.txt"))
+    assert len(f.action_items) == 3
+    assert [a.owner for a in f.action_items] == ["Daniel", "Priya", "Sara"]
+    assert f.action_items[0].due_date == "20 December 2026"

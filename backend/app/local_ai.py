@@ -8,7 +8,16 @@ import re
 from collections import Counter
 
 from .retrieval import tokenize
-from .schemas import Amount, ExtractedInfo, Insights
+from .schemas import (
+    Amount,
+    ContractFields,
+    ExtractedInfo,
+    Insights,
+    InvoiceFields,
+    LineItem,
+    MeetingAction,
+    MeetingFields,
+)
 
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])|\n+")
 DATE_RE = re.compile(
@@ -234,3 +243,126 @@ def answer(question: str, contexts: list[str]) -> str:
     best = [p for p in sorted(picked, key=lambda p: -p[0]) if p[0] >= top * 0.6][:3]
     lines = [f"{sentence} [{ref}]" for _, ref, sentence in best]
     return "Based on the documents:\n\n" + "\n".join(f"- {line}" for line in lines)
+
+
+# --- Type-specific fields (offline). Values only; checks.py decides pass/warn/fail. ---
+
+_TOTAL_LINE_RE = re.compile(r"^\s*(sub-?total|tax|vat|gst|total|amount due|balance due)\b", re.IGNORECASE)
+_LINE_ITEM_RE = re.compile(rf"^(?P<desc>.+?)\s+[-\u2013:]\s+(?P<amount>{MONEY_RE.pattern})\s*$", re.IGNORECASE)
+_LABELLED_MONEY = r"\s*(?:\([^)]*\))?\s*:?\s*(?P<amount>[^\n]*)"
+_NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four".split())}
+
+
+def parse_money(text: str) -> float | None:
+    match = re.search(_NUM, text or "")
+    return float(match.group(0).replace(",", "")) if match else None
+
+
+def _labelled(text: str, label: str) -> str:
+    match = re.search(rf"^\s*{label}{_LABELLED_MONEY}$", text, re.IGNORECASE | re.MULTILINE)
+    return match.group("amount").strip() if match else ""
+
+
+def invoice_fields(text: str) -> InvoiceFields:
+    items: list[LineItem] = []
+    for line in text.splitlines():
+        if _TOTAL_LINE_RE.match(line):
+            continue
+        match = _LINE_ITEM_RE.match(line.strip())
+        if match:
+            items.append(LineItem(description=match.group("desc").strip(), line_total=parse_money(match.group("amount"))))
+    tax_line = re.search(r"^\s*(?:tax|vat|gst)\s*(?:\((?P<rate>\d+(?:\.\d+)?)\s*%\))?\s*:?\s*(?P<amount>.*)$",
+                         text, re.IGNORECASE | re.MULTILINE)
+    number = re.search(r"invoice\s*(?:number|no\.?|#)\s*:?\s*([A-Z0-9][\w-]*)", text, re.IGNORECASE)
+    due = re.search(r"(?:payment\s+due|due\s+date|due\s+by|due)\s*:?\s*(.+)$", text, re.IGNORECASE | re.MULTILINE)
+    issued = re.search(r"invoice\s+date\s*:?\s*(.+)$", text, re.IGNORECASE | re.MULTILINE)
+    currency_hit = MONEY_RE.search(text)
+    currency = ""
+    if currency_hit:
+        token = currency_hit.group(0).strip()
+        currency = {"$": "USD", "€": "EUR", "£": "GBP"}.get(token[0], re.sub(r"[^A-Za-z]", "", token)[:3].upper())
+    rate = float(tax_line.group("rate")) / 100 if tax_line and tax_line.group("rate") else None
+    due_match = DATE_RE.search(due.group(1)) if due else None
+    issue_match = DATE_RE.search(issued.group(1)) if issued else None
+    return InvoiceFields(
+        invoice_number=number.group(1) if number else "",
+        currency=currency,
+        line_items=items,
+        subtotal=parse_money(_labelled(text, r"sub-?total")),
+        tax_rate=rate,
+        tax_amount=parse_money(tax_line.group("amount")) if tax_line else None,
+        total=parse_money(_labelled(text, r"(?:total amount due|total due|amount due|grand total|total)")),
+        issue_date=issue_match.group(0) if issue_match else "",
+        due_date=due_match.group(0) if due_match else "",
+    )
+
+
+def contract_fields(text: str) -> ContractFields:
+    flat = " ".join(text.split())
+    term_months = None  # first "<n> months" that is a number, so "1.5% per month" is skipped
+    for word in re.findall(r"\b(\d{1,2}|[a-z]+(?:-[a-z]+)?)\s*(?:\(\d+\)\s*)?months?\b", flat, re.IGNORECASE):
+        word = word.lower()
+        term_months = int(word) if word.isdigit() else _NUMBER_WORDS.get(word)
+        if term_months:
+            break
+    start = re.search(rf"(?:from|commenc\w*\s+on|effective\s+(?:from|on)?|made on)\s+({DATE_RE.pattern})",
+                      flat, re.IGNORECASE)
+    end = re.search(rf"(?:until|ends? on|expires? on|terminates? on)\s+({DATE_RE.pattern})", flat, re.IGNORECASE)
+    notice = re.search(r"(\d+)\s*(?:calendar\s+)?days'?\s*(?:prior\s+)?(?:written\s+)?notice", flat, re.IGNORECASE)
+    if re.search(r"(?:renews?|renewed)\s+automatically|auto(?:matic(?:ally)?)?[- ]renew", flat, re.IGNORECASE):
+        auto_renews: bool | None = True
+    elif re.search(r"(?:will|shall)\s+not\s+renew|no\s+automatic\s+renewal", flat, re.IGNORECASE):
+        auto_renews = False
+    else:
+        auto_renews = None
+    fee = re.search(rf"(?:termination|cancellation|early\s+exit)\s+fee\s+(?:of\s+)?({MONEY_RE.pattern})", flat,
+                    re.IGNORECASE)
+    law = re.search(r"governing\s+law\s*[|:]\s*([^\n|]+)", text, re.IGNORECASE) or re.search(
+        r"governed\s+by\s+the\s+laws?\s+of\s+([A-Z][\w ,&]+?)(?:\.|;|$)", flat)
+    signed = re.findall(r"^\s*(?:signed(?:\s+by)?|signature)\s*[|:]\s*(.+)$", text, re.IGNORECASE | re.MULTILINE)
+    return ContractFields(
+        start_date=start.group(1) if start else "",
+        end_date=end.group(1) if end else "",
+        term_months=term_months,
+        auto_renews=auto_renews,
+        notice_period_days=int(notice.group(1)) if notice else None,
+        termination_fee=fee.group(1) if fee else "",
+        governing_law=law.group(1).strip() if law else "",
+        signatories=[s.strip() for s in signed if s.strip()],
+    )
+
+
+_OWNER_RE = re.compile(r"^(?:(?P<colon>[A-Z][a-z]+(?: [A-Z][a-z]+)?)\s*:\s+|(?P<verb>[A-Z][a-z]+)\s+"
+                       r"(?:will|must|should|to|is to|needs to)\b)")
+
+
+def meeting_fields(text: str) -> MeetingFields:
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines)
+                  if re.match(r"^\s*(?:action items|actions|next steps|to-?dos?)\s*:?\s*$", line, re.IGNORECASE)), None)
+    candidates: list[str] = []
+    if start is not None:
+        for line in lines[start + 1:]:
+            if not line.strip():
+                if candidates:
+                    break
+                continue
+            if not BULLET_RE.match(line) and candidates:
+                break
+            candidates.append(BULLET_RE.sub("", line).strip())
+    else:
+        candidates = [BULLET_RE.sub("", line).strip() for line in lines
+                      if BULLET_RE.match(line) and ACTION_HINTS.search(line)]
+    actions = []
+    for task in candidates[:20]:
+        owner = _OWNER_RE.match(task)
+        paren = re.search(r"\(([A-Z][a-z]+(?: [A-Z][a-z]+)?)\)", task)
+        due = DATE_RE.search(task)
+        actions.append(MeetingAction(
+            task=task[:300],
+            owner=(owner.group("colon") or owner.group("verb")) if owner else (paren.group(1) if paren else ""),
+            due_date=due.group(0) if due else "",
+        ))
+    return MeetingFields(action_items=actions)
