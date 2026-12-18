@@ -182,3 +182,53 @@ class LLMSettingsIn(BaseModel):
     smart_model: str | None = Field(default=None, max_length=120)
     api_key: str | None = Field(default=None, max_length=500)
     clear_key: bool = False
+
+
+# --- Type-specific fields: the LLM extracts values, Python decides the checks (checks.py) ---
+
+
+class LineItem(BaseModel):
+    description: str = ""
+    quantity: float | None = None
+    unit_price: float | None = None
+    line_total: float | None = None
+
+
+class InvoiceFields(BaseModel):
+    invoice_number: str = ""
+    currency: str = ""
+    line_items: list[LineItem] = Field(default_factory=list)
+    subtotal: float | None = None
+    tax_rate: float | None = None
+    tax_amount: float | None = None
+    total: float | None = None
+    issue_date: str = ""
+    due_date: str = ""
+
+
+class ContractFields(BaseModel):
+    start_date: str = ""
+    end_date: str = ""
+    term_months: int | None = None
+    auto_renews: bool | None = None
+    notice_period_days: int | None = None
+    termination_fee: str = ""
+    governing_law: str = ""
+    signatories: list[str] = Field(default_factory=list)
+
+
+class MeetingAction(BaseModel):
+    task: str
+    owner: str = ""
+    due_date: str = ""
+
+
+class MeetingFields(BaseModel):
+    action_items: list[MeetingAction] = Field(default_factory=list)
+
+
+class Check(BaseModel):
+    id: str
+    label: str
+    status: Literal["pass", "warn", "fail"]
+    detail: str
