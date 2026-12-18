@@ -31,8 +31,8 @@ def test_best_sentence_picks_most_overlapping_sentence():
     assert best_sentence(text, "What is the total amount due?") == "The total amount due is 7,506.00 USD."
 
 
-def test_best_sentence_empty_query_returns_first_sentence():
-    assert best_sentence("First one. Second one.", "") == "First one."
+def test_best_sentence_empty_query_highlights_nothing():
+    assert best_sentence("First one. Second one.", "") == ""
 
 
 def test_best_sentence_caps_length():
@@ -75,3 +75,17 @@ def test_passage_unknown_idx_404(client, invoice):  # noqa: F811
 
 def test_passage_requires_auth(client):  # noqa: F811
     assert client.get("/api/documents/x/chunks/0").status_code == 401
+
+
+def test_best_sentence_prefers_the_clause_over_a_heading_that_ties():
+    text = "Fees and payment\nLate payments incur a penalty of 1.5% per month on the unpaid fees."
+    assert best_sentence(text, "What are the payment terms and late fee?").startswith("Late payments incur")
+
+
+def test_best_sentence_rejoins_a_hard_wrapped_sentence():
+    text = "INVOICE\nPayment terms: Net 30. A late fee of 1.5% per month\napplies to overdue balances."
+    assert best_sentence(text, "late fee overdue balances") == "A late fee of 1.5% per month applies to overdue balances."
+
+
+def test_best_sentence_is_empty_when_nothing_overlaps():
+    assert best_sentence("INVOICE\nThe total is 7,506.00 USD.", "governing law jurisdiction") == ""

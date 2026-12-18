@@ -583,65 +583,105 @@ function AskView({ docs }: { docs: Doc[] }) {
 
 function PassagePanel({ citation, onClose }: { citation: Citation; onClose: () => void }) {
   const [idx, setIdx] = useState(citation.chunk);
-  const [state, setState] = useState<{ kind: "loading" } | { kind: "ok"; passage: Passage } | { kind: "gone" } | { kind: "error"; text: string }>({ kind: "loading" });
+  // The last loaded passage stays on screen while the next one loads, so the nav buttons keep focus.
+  const [passage, setPassage] = useState<Passage | null>(null);
+  const [status, setStatus] = useState<{ kind: "loading" | "ok" | "gone" } | { kind: "error"; text: string }>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const prevRef = useRef<HTMLButtonElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
   const markRef = useRef<HTMLElement>(null);
+  const lastNav = useRef<"prev" | "next" | null>(null);
+  const downOnBackdrop = useRef(false);
 
+  // showModal() traps focus, makes the page behind inert and puts the panel in the top layer.
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
     closeRef.current?.focus();
+    return () => dialog?.close();
   }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  useEffect(() => {
     let alive = true;
-    setState({ kind: "loading" });
+    setStatus({ kind: "loading" });
     api.passage(citation.document_id, idx).then(
-      (passage) => alive && setState({ kind: "ok", passage }),
-      (err) => alive && setState(err instanceof ApiError && err.status === 404 ? { kind: "gone" } : { kind: "error", text: errorText(err) }),
+      (p) => {
+        if (!alive) return;
+        setPassage(p);
+        setStatus({ kind: "ok" });
+      },
+      (err) => {
+        if (!alive) return;
+        setPassage(null);
+        setStatus(err instanceof ApiError && err.status === 404 ? { kind: "gone" } : { kind: "error", text: errorText(err) });
+      },
     );
     return () => {
       alive = false;
     };
   }, [citation.document_id, idx, attempt]);
   useEffect(() => {
+    if (status.kind !== "ok" || !passage) return;
     markRef.current?.scrollIntoView({ block: "center" });
-  }, [state]);
+    // Reaching the first or last passage disables the button that has focus: move focus to the other one.
+    if (lastNav.current === "next" && passage.next_idx == null) (passage.prev_idx != null ? prevRef : closeRef).current?.focus();
+    if (lastNav.current === "prev" && passage.prev_idx == null) (passage.next_idx != null ? nextRef : closeRef).current?.focus();
+    lastNav.current = null;
+  }, [status, passage]);
 
-  const passage = state.kind === "ok" ? state.passage : null;
-  const marked = passage && idx === citation.chunk ? markSentence(passage.text, citation.sentence ?? "", citation.snippet) : null;
-  const where = `${citation.filename}${(passage?.page ?? citation.page) ? `, page ${passage?.page ?? citation.page}` : ""}`;
+  const loading = status.kind === "loading";
+  const go = (dir: "prev" | "next") => {
+    const target = dir === "prev" ? passage?.prev_idx : passage?.next_idx;
+    if (loading || target == null) return;
+    lastNav.current = dir;
+    setIdx(target);
+  };
+  const shown = status.kind === "ok" || loading ? passage : null;
+  const marked = shown && shown.idx === citation.chunk ? markSentence(shown.text, citation.sentence ?? "", citation.snippet) : null;
+  const page = shown?.page ?? citation.page;
+  const where = `${citation.filename}${page ? `, page ${page}` : ""}`;
 
   return (
-    <div className="passage-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <section className="passage-panel" role="dialog" aria-modal="true" aria-labelledby="passage-title">
+    <dialog
+      ref={dialogRef}
+      className="passage-panel"
+      aria-labelledby="passage-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      // Close on a click on the backdrop only when the press also started there, so a text selection dragged out of
+      // the panel does not close it.
+      onMouseDown={(e) => (downOnBackdrop.current = e.target === e.currentTarget)}
+      onClick={(e) => e.target === e.currentTarget && downOnBackdrop.current && onClose()}
+    >
+      <div className="passage-inner">
         <div className="passage-head">
           <h3 id="passage-title">Source passage — {where}</h3>
           <button ref={closeRef} type="button" className="ghost" onClick={onClose}>
             Close
           </button>
         </div>
-        {passage && (
-          <p className="muted small">
-            Passage {passage.idx + 1} of {passage.total}
-            {idx !== citation.chunk ? " · not the cited passage" : ""}
+        {shown && (
+          <p className="muted small" aria-live="polite">
+            Passage {shown.idx + 1} of {shown.total}
+            {shown.idx !== citation.chunk ? " · not the cited passage" : ""}
+            {loading ? " · loading..." : ""}
           </p>
         )}
         <div className="passage-body">
-          {state.kind === "loading" && <p className="muted">Loading the passage...</p>}
-          {state.kind === "gone" && <p className="muted">This passage is no longer available.</p>}
-          {state.kind === "error" && (
+          {loading && !shown && <p className="muted">Loading the passage...</p>}
+          {status.kind === "gone" && <p className="muted">This passage is no longer available.</p>}
+          {status.kind === "error" && (
             <p className="error">
-              {state.text}{" "}
+              {status.text}{" "}
               <button type="button" className="ghost" onClick={() => setAttempt((n) => n + 1)}>
                 Retry
               </button>
             </p>
           )}
-          {passage &&
+          {shown &&
             (marked ? (
               <p className="passage-text">
                 {marked.before}
@@ -649,19 +689,19 @@ function PassagePanel({ citation, onClose }: { citation: Citation; onClose: () =
                 {marked.after}
               </p>
             ) : (
-              <p className="passage-text">{passage.text}</p>
+              <p className="passage-text">{shown.text}</p>
             ))}
         </div>
         <div className="passage-nav">
-          <button type="button" className="ghost" disabled={passage?.prev_idx == null} onClick={() => passage?.prev_idx != null && setIdx(passage.prev_idx)}>
+          <button ref={prevRef} type="button" className="ghost" disabled={shown?.prev_idx == null} onClick={() => go("prev")}>
             Previous passage
           </button>
-          <button type="button" className="ghost" disabled={passage?.next_idx == null} onClick={() => passage?.next_idx != null && setIdx(passage.next_idx)}>
+          <button ref={nextRef} type="button" className="ghost" disabled={shown?.next_idx == null} onClick={() => go("next")}>
             Next passage
           </button>
         </div>
-      </section>
-    </div>
+      </div>
+    </dialog>
   );
 }
 

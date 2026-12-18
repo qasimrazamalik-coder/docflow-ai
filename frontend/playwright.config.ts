@@ -29,6 +29,7 @@ export default defineConfig({
         DOCFLOW_JWT_SECRET: "e2e-only",
         DOCFLOW_CORS_ORIGINS: "http://localhost:5183",
         DOCFLOW_RATE_LIMIT_PER_MINUTE: "1000",
+        DOCFLOW_LOGIN_ATTEMPTS_PER_MINUTE: "1000",
         DOCFLOW_QUESTIONS_PER_MINUTE: "1000",
         DOCFLOW_UPLOADS_PER_HOUR: "1000",
       },
