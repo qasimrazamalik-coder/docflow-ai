@@ -45,6 +45,7 @@ from .schemas import (
     JobOut,
     LLMSettingsIn,
     LoginRequest,
+    Passage,
     QuestionRequest,
     ReportOut,
     TokenResponse,
@@ -338,6 +339,36 @@ def list_documents(user: CurrentUser) -> list[DocumentOut]:
 def get_document(document_id: str, user: CurrentUser) -> DocumentOut:
     with get_engine().connect() as conn:
         return _document_out(conn, _owned_document(conn, document_id, user["email"]))
+
+
+@app.get("/api/documents/{document_id}/chunks/{idx}", response_model=Passage, tags=["documents"])
+def get_passage(document_id: str, idx: int, user: CurrentUser) -> Passage:
+    """The full passage behind a citation. A chunk of another user's document answers exactly like a missing one."""
+    owned = (chunks.c.document_id == document_id, chunks.c.owner == user["email"])
+    with get_engine().connect() as conn:
+        row = (
+            conn.execute(
+                select(chunks.c.idx, chunks.c.page, chunks.c.text, documents.c.filename)
+                .join(documents, documents.c.id == chunks.c.document_id)
+                .where(*owned, chunks.c.idx == idx)
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Passage not found")
+        total = conn.execute(select(func.count()).select_from(chunks).where(*owned)).scalar_one()
+    # The pipeline numbers a document's chunks 0..total-1 without gaps.
+    return Passage(
+        document_id=document_id,
+        filename=row["filename"],
+        page=row["page"],
+        idx=row["idx"],
+        text=row["text"],
+        prev_idx=idx - 1 if idx > 0 else None,
+        next_idx=idx + 1 if idx < total - 1 else None,
+        total=total,
+    )
 
 
 @app.post("/api/documents/{document_id}/reprocess", response_model=JobOut, tags=["documents"])

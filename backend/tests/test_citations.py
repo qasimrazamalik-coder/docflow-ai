@@ -42,3 +42,36 @@ def test_best_sentence_caps_length():
 def test_qa_citations_carry_sentence(client, invoice):  # noqa: F811
     body = ask(client, auth(client), invoice)
     assert any("7,506.00" in c["sentence"] for c in body["citations"]), body["citations"]
+
+
+def passage(client, headers, document_id, idx):  # noqa: F811
+    return client.get(f"/api/documents/{document_id}/chunks/{idx}", headers=headers)
+
+
+def test_passage_returns_full_chunk(client, invoice):  # noqa: F811
+    headers = auth(client)
+    c = ask(client, headers, invoice)["citations"][0]
+    r = passage(client, headers, c["document_id"], c["chunk"])
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert p["filename"] == c["filename"] and p["idx"] == c["chunk"] and p["page"] == c["page"]
+    assert c["sentence"] in p["text"]
+    assert p["total"] >= 1
+    assert p["prev_idx"] == (p["idx"] - 1 if p["idx"] > 0 else None)
+    assert p["next_idx"] == (p["idx"] + 1 if p["idx"] < p["total"] - 1 else None)
+
+
+def test_passage_is_owner_only(client, invoice):  # noqa: F811
+    c = ask(client, auth(client), invoice)["citations"][0]
+    other = auth(client, "viewer@docflow.ai", "viewer12345")  # second demo user in config.DEFAULT_DEMO_USERS
+    r = passage(client, other, c["document_id"], c["chunk"])
+    assert r.status_code == 404 and r.json()["detail"] == "Passage not found"
+
+
+def test_passage_unknown_idx_404(client, invoice):  # noqa: F811
+    r = passage(client, auth(client), invoice["id"], 99999)
+    assert r.status_code == 404 and r.json()["detail"] == "Passage not found"
+
+
+def test_passage_requires_auth(client):  # noqa: F811
+    assert client.get("/api/documents/x/chunks/0").status_code == 401

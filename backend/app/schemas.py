@@ -60,6 +60,19 @@ class Citation(BaseModel):
     sentence: str = ""  # the cited sentence, highlighted in the passage panel; empty on answers saved earlier
 
 
+class Passage(BaseModel):
+    """One indexed chunk of a document, as the citation panel shows it, with its neighbours' positions."""
+
+    document_id: str
+    filename: str
+    page: int | None
+    idx: int
+    text: str
+    prev_idx: int | None
+    next_idx: int | None
+    total: int
+
+
 class LoginRequest(BaseModel):
     email: str
     password: str = Field(min_length=1, max_length=200)
