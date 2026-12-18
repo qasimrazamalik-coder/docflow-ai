@@ -200,3 +200,107 @@ def test_docx_with_checks():
     text = "\n".join(c.text for t in Document(BytesIO(render_docx(*_ARGS, checks=[_FAIL]))).tables
                      for row in t.rows for c in row.cells)
     assert "Fail" in text and _FAIL.detail in text
+
+
+# --- final-review fixes ---
+
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+
+from app.ingestion import clean_text  # noqa: E402
+
+
+def test_absurd_contract_numbers_rejected_by_schema():
+    with pytest.raises(ValidationError):
+        ContractFields(term_months=120000)
+    with pytest.raises(ValidationError):
+        ContractFields(notice_period_days=10**6)
+
+
+def test_contract_date_overflow_warns_not_crashes():
+    f = ContractFields.model_construct(**{**ContractFields().model_dump(), "start_date": "5 November 2026",
+                                          "term_months": 120000, "auto_renews": True, "notice_period_days": 10**6})
+    checks = check_contract(f, TODAY)
+    assert _status(checks, "term").status == "warn"
+    assert _status(checks, "renewal").status == "warn"
+
+
+def test_local_contract_huge_notice_ignored():
+    f = local_ai.contract_fields("Runs for 12 months from 5 November 2026 and renews automatically unless 99999999 days written notice.")
+    assert f.notice_period_days is None
+    check_contract(f, TODAY)  # must not raise
+
+
+def test_null_strings_become_empty():
+    f = InvoiceFields.model_validate_json('{"due_date": null, "currency": null, "invoice_number": null}')
+    assert (f.due_date, f.currency, f.invoice_number) == ("", "", "")
+    c = ContractFields.model_validate({"governing_law": None, "termination_fee": None, "start_date": None})
+    assert c.governing_law == ""
+    assert MeetingAction.model_validate({"task": "x", "owner": None, "due_date": None}).owner == ""
+
+
+def _inv(lines: str):
+    f = local_ai.invoice_fields(lines)
+    return f, {c.id: c.status for c in check_invoice(f, TODAY)}
+
+
+def test_vat_at_rate_parsed():
+    f, st = _inv("Widget - £1,000.00\nSubtotal: £1,000.00\nVAT @ 20%: £200.00\nTotal: £1,200.00")
+    assert (f.tax_rate, f.tax_amount) == (0.2, 200)
+    assert st["total_math"] == "pass" and st["tax_math"] == "pass"
+
+
+def test_tax_rate_without_brackets_and_sales_tax():
+    f, st = _inv("Widget - $100.00\nSubtotal: $100.00\nSales tax (8%): $8.00\nTotal: $108.00")
+    assert f.tax_amount == 8 and st["total_math"] == "pass"
+    f, st = _inv("Widget - $100.00\nSubtotal: $100.00\nTax 8%: $8.00\nTotal: $108.00")
+    assert f.tax_amount == 8 and st["total_math"] == "pass"
+
+
+def test_shipping_counts_toward_total():
+    f, st = _inv("Widget - $100.00\nSubtotal: $100.00\nShipping: $10.00\nTax (8%): $8.00\nTotal: $118.00")
+    assert f.other_charges == 10
+    assert st["total_math"] == "pass" and st["lines_sum"] == "pass"
+
+
+def test_total_incl_vat_preferred():
+    f, st = _inv("Widget - $100.00\nSubtotal: $100.00\nTotal excl. VAT: $100.00\nVAT (20%): $20.00\nTotal incl. VAT: $120.00")
+    assert f.total == 120 and st["total_math"] == "pass"
+
+
+def test_discount_line_is_negative():
+    f, st = _inv("Widget - $100.00\nGadget - $50.00\nDiscount - $10.00\nSubtotal: $140.00\nTotal: $140.00")
+    assert [li.line_total for li in f.line_items] == [100, 50, -10]
+    assert st["lines_sum"] == "pass"
+
+
+def test_integrity_check_flags_injection():
+    from app.checks import integrity_check
+
+    c = integrity_check(True)
+    assert c.status == "warn" and "instructions" in c.detail
+    assert integrity_check(False) is None
+
+
+def test_unicode_whitespace_collapsed():
+    assert clean_text("a   b") == "a b"
+
+
+def test_line_item_scan_is_fast_on_long_whitespace():
+    text = "x" + " " * 32000 + "y - $5.00\nTotal: $5.00"
+    started = time.monotonic()
+    local_ai.invoice_fields(text)
+    assert time.monotonic() - started < 1.0
+
+
+def test_due_date_detail_is_dated():
+    c = _status(check_invoice(_northwind(), date(2026, 12, 18)), "due_date")
+    assert c.detail == "Due 31 Dec 2026 (13 days after 18 Dec 2026)."
+
+
+def test_local_contract_huge_term_ignored():
+    f = local_ai.contract_fields("Fees apply for 12 months. The agreement runs for 99999 months from 5 November 2026.")
+    assert f.term_months == 12
+    assert local_ai.contract_fields("It runs for 99999 months.").term_months is None

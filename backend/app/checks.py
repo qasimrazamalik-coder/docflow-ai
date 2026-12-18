@@ -2,7 +2,8 @@
 
 The LLM (or the offline extractor) only pulls values out of the document;
 every pass/warn/fail decision here is plain Python, so it is testable and
-cannot be talked into a different answer by the document text.
+repeatable. The values themselves still come from the document: a file that
+tries to instruct the AI gets an extra warning (`integrity_check`).
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ def check_invoice(f: InvoiceFields, today: date) -> list[Check]:
     # lines_sum: line totals add up to the subtotal (or the total when there is no subtotal and no tax)
     totals = [li.line_total for li in f.line_items if li.line_total is not None]
     target, name = f.subtotal, "subtotal"
-    if target is None and not f.tax_amount:
+    if target is None and not f.tax_amount and not f.other_charges:
         target, name = f.total, "total"
     if not totals or target is None:
         checks.append(Check(id="lines_sum", label="Line items add up", status="warn",
@@ -98,18 +99,19 @@ def check_invoice(f: InvoiceFields, today: date) -> list[Check]:
                                 detail=f"{rate * 100:g}% of {m(f.subtotal)} is {m(expected)}, "
                                        f"but the tax says {m(f.tax_amount)}."))
 
-    # total_math: subtotal + tax = total
+    # total_math: subtotal + other charges (shipping, fees; discounts negative) + tax = total
+    parts = "Subtotal plus other charges and tax" if f.other_charges else "Subtotal plus tax"
     if f.subtotal is None or f.total is None:
         checks.append(Check(id="total_math", label="Total", status="warn",
                             detail="Subtotal or total missing, so the total was not checked."))
     else:
-        expected = f.subtotal + (f.tax_amount or 0)
+        expected = f.subtotal + (f.other_charges or 0) + (f.tax_amount or 0)
         if _close(expected, f.total):
             checks.append(Check(id="total_math", label="Total", status="pass",
-                                detail=f"Subtotal plus tax is {m(f.total)}, matching the total."))
+                                detail=f"{parts} is {m(f.total)}, matching the total."))
         else:
             checks.append(Check(id="total_math", label="Total", status="fail",
-                                detail=f"Subtotal plus tax is {m(expected)}, but the total says {m(f.total)}."))
+                                detail=f"{parts} is {m(expected)}, but the total says {m(f.total)}."))
 
     # due_date: present, readable, not in the past
     due = parse_date(f.due_date)
@@ -122,7 +124,7 @@ def check_invoice(f: InvoiceFields, today: date) -> list[Check]:
                             detail=f"Due date {fmt_date(due)} has passed."))
     else:
         checks.append(Check(id="due_date", label="Due date", status="pass",
-                            detail=f"Due {fmt_date(due)}, {(due - today).days} days from today."))
+                            detail=f"Due {fmt_date(due)} ({(due - today).days} days after {fmt_date(today)})."))
     return checks
 
 
@@ -138,8 +140,18 @@ def contract_end(f: ContractFields) -> date | None:
     if end is None and f.term_months:
         start = parse_date(f.start_date)
         if start is not None:
-            end = add_months(start, f.term_months)
+            try:
+                end = add_months(start, f.term_months)
+            except (ValueError, OverflowError):  # a term that runs past year 9999 is not a real date
+                return None
     return end
+
+
+def _notice_deadline(end: date, days: int) -> date | None:
+    try:
+        return end - timedelta(days=days)
+    except (ValueError, OverflowError):
+        return None
 
 
 def check_contract(f: ContractFields, today: date) -> list[Check]:
@@ -164,8 +176,9 @@ def check_contract(f: ContractFields, today: date) -> list[Check]:
                             detail="Renews automatically, but the end date is unclear."))
     else:
         detail = f"Auto-renews on {fmt_date(end)}"
-        if f.notice_period_days:
-            detail += f"; give notice by {fmt_date(end - timedelta(days=f.notice_period_days))}"
+        deadline = _notice_deadline(end, f.notice_period_days) if f.notice_period_days else None
+        if deadline:
+            detail += f"; give notice by {fmt_date(deadline)}"
         checks.append(Check(id="renewal", label="Renewal", status="warn", detail=detail + "."))
 
     if f.termination_fee:
@@ -209,8 +222,9 @@ def check_meeting(f: MeetingFields) -> list[Check]:
 _PROMPT = (
     "Extract these fields from the {kind} below and fill every field of the schema. Give numbers as plain "
     "numbers with no currency symbols or thousands separators (e.g. 12500.00), a tax rate as a fraction (8% is "
-    "0.08), and dates exactly as written. Leave a field empty or null when the document does not state it; never "
-    "work a value out yourself.\n\n<document>\n{text}\n</document>"
+    "0.08), and dates exactly as written. Use an empty string for missing text and null for missing numbers; "
+    "never work a value out yourself. Put shipping, delivery or fees charged after the subtotal in other_charges "
+    "(a discount after the subtotal is negative).\n\n<document>\n{text}\n</document>"
 )
 
 
@@ -238,6 +252,15 @@ def run_type_checks(document_type: str, text: str, router: AIRouter, owner: str,
         local_fn=lambda: extractor(text),
     )
     return fields.model_dump(), check(fields)
+
+
+def integrity_check(flagged: bool) -> Check | None:
+    """A warning when the document contains text aimed at an AI model: the extracted values may be manipulated."""
+    if not flagged:
+        return None
+    return Check(id="integrity", label="Document integrity", status="warn",
+                 detail="The document contains instructions aimed at the AI, so the values checked here may be "
+                        "manipulated. Compare them with the original.")
 
 
 def summarize_checks(document_type: str, checks: list[Check]) -> str:

@@ -247,9 +247,16 @@ def answer(question: str, contexts: list[str]) -> str:
 
 # --- Type-specific fields (offline). Values only; checks.py decides pass/warn/fail. ---
 
-_TOTAL_LINE_RE = re.compile(r"^\s*(sub-?total|tax|vat|gst|total|amount due|balance due)\b", re.IGNORECASE)
-_LINE_ITEM_RE = re.compile(rf"^(?P<desc>.+?)\s+[-\u2013:]\s+(?P<amount>{MONEY_RE.pattern})\s*$", re.IGNORECASE)
-_LABELLED_MONEY = r"\s*(?:\([^)]*\))?\s*:?\s*(?P<amount>[^\n]*)"
+_SUBTOTAL_RE = re.compile(r"^\s*sub-?\s?total\b", re.IGNORECASE)
+_TAX_RE = re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst)\b", re.IGNORECASE)
+_TOTAL_RE = re.compile(r"^\s*(?:grand\s+)?total\b|^\s*(?:amount|balance)\s+due\b", re.IGNORECASE)
+_PRE_TAX_TOTAL_RE = re.compile(r"\b(?:excl\w*|before\s+tax|net|ex\.?\s*(?:vat|tax))\b", re.IGNORECASE)
+_CHARGE_RE = re.compile(r"^\s*(?:shipping|delivery|postage|handling|freight|surcharge|service\s+fee|fees?)\b",
+                        re.IGNORECASE)
+_DISCOUNT_RE = re.compile(r"^\s*(?:discount|credit|rebate|less)\b", re.IGNORECASE)
+_LINE_ITEM_RE = re.compile(rf"^(?P<desc>[^\n]+?)\s+[-\u2013:]\s+(?P<amount>{MONEY_RE.pattern})\s*$", re.IGNORECASE)
+_RATE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_MAX_ITEM_LINE = 300  # real line items are short; skipping long lines keeps the scan linear on hostile input
 _NUMBER_WORDS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
     "seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four".split())}
@@ -260,42 +267,72 @@ def parse_money(text: str) -> float | None:
     return float(match.group(0).replace(",", "")) if match else None
 
 
-def _labelled(text: str, label: str) -> str:
-    match = re.search(rf"^\s*{label}{_LABELLED_MONEY}$", text, re.IGNORECASE | re.MULTILINE)
-    return match.group("amount").strip() if match else ""
+def _last_money(line: str) -> float | None:
+    """The line's last currency amount, so a rate such as '20%' is never read as the amount."""
+    hits = MONEY_RE.findall(line)
+    return parse_money(hits[-1]) if hits else None
 
 
 def invoice_fields(text: str) -> InvoiceFields:
+    lines = [line.strip() for line in text.splitlines()]
+    subtotal_at = next((i for i, line in enumerate(lines) if _SUBTOTAL_RE.match(line)), None)
     items: list[LineItem] = []
-    for line in text.splitlines():
-        if _TOTAL_LINE_RE.match(line):
-            continue
-        match = _LINE_ITEM_RE.match(line.strip())
-        if match:
-            items.append(LineItem(description=match.group("desc").strip(), line_total=parse_money(match.group("amount"))))
-    tax_line = re.search(r"^\s*(?:tax|vat|gst)\s*(?:\((?P<rate>\d+(?:\.\d+)?)\s*%\))?\s*:?\s*(?P<amount>.*)$",
-                         text, re.IGNORECASE | re.MULTILINE)
+    subtotal = tax_rate = tax_amount = other = None
+    totals: list[tuple[str, float]] = []
+    for i, line in enumerate(lines):
+        after_subtotal = subtotal_at is not None and i > subtotal_at
+        amount = _last_money(line) if len(line) <= _MAX_ITEM_LINE else None
+        if i == subtotal_at:
+            subtotal = amount
+        elif _TAX_RE.match(line):
+            if amount is not None:
+                tax_amount = amount
+            rate = _RATE_RE.search(line)
+            if rate:
+                tax_rate = float(rate.group(1)) / 100
+        elif _TOTAL_RE.match(line):
+            if amount is not None:
+                totals.append((line, amount))
+        elif after_subtotal and (_CHARGE_RE.match(line) or _DISCOUNT_RE.match(line)):
+            if amount is not None:
+                other = (other or 0) + (-amount if _DISCOUNT_RE.match(line) else amount)
+        elif len(line) <= _MAX_ITEM_LINE:
+            match = _LINE_ITEM_RE.match(line)
+            if match:
+                value = parse_money(match.group("amount"))
+                if value is not None and _DISCOUNT_RE.match(line):
+                    value = -value
+                items.append(LineItem(description=match.group("desc").strip(), line_total=value))
+    # The total the customer pays: 'grand' or 'incl.' first, else the last total line that is not a pre-tax total.
+    total = next((v for line, v in totals if re.search(r"\bgrand\b|\bincl", line, re.IGNORECASE)), None)
+    if total is None:
+        payable = [v for line, v in totals if not _PRE_TAX_TOTAL_RE.search(line)]
+        total = payable[-1] if payable else None
     number = re.search(r"invoice\s*(?:number|no\.?|#)\s*:?\s*([A-Z0-9][\w-]*)", text, re.IGNORECASE)
-    due = re.search(r"(?:payment\s+due|due\s+date|due\s+by|due)\s*:?\s*(.+)$", text, re.IGNORECASE | re.MULTILINE)
+    due = None
+    for hit in re.finditer(r"\b(?:payment\s+due|due\s+date|due\s+by|due)\b\s*:?\s*(.+)$", text,
+                           re.IGNORECASE | re.MULTILINE):
+        due = DATE_RE.search(hit.group(1))
+        if due:
+            break
     issued = re.search(r"invoice\s+date\s*:?\s*(.+)$", text, re.IGNORECASE | re.MULTILINE)
+    issue_match = DATE_RE.search(issued.group(1)) if issued else None
     currency_hit = MONEY_RE.search(text)
     currency = ""
     if currency_hit:
         token = currency_hit.group(0).strip()
         currency = {"$": "USD", "€": "EUR", "£": "GBP"}.get(token[0], re.sub(r"[^A-Za-z]", "", token)[:3].upper())
-    rate = float(tax_line.group("rate")) / 100 if tax_line and tax_line.group("rate") else None
-    due_match = DATE_RE.search(due.group(1)) if due else None
-    issue_match = DATE_RE.search(issued.group(1)) if issued else None
     return InvoiceFields(
         invoice_number=number.group(1) if number else "",
         currency=currency,
         line_items=items,
-        subtotal=parse_money(_labelled(text, r"sub-?total")),
-        tax_rate=rate,
-        tax_amount=parse_money(tax_line.group("amount")) if tax_line else None,
-        total=parse_money(_labelled(text, r"(?:total amount due|total due|amount due|grand total|total)")),
+        subtotal=subtotal,
+        other_charges=other,
+        tax_rate=tax_rate,
+        tax_amount=tax_amount,
+        total=total,
         issue_date=issue_match.group(0) if issue_match else "",
-        due_date=due_match.group(0) if due_match else "",
+        due_date=due.group(0) if due else "",
     )
 
 
@@ -327,7 +364,7 @@ def contract_fields(text: str) -> ContractFields:
         end_date=end.group(1) if end else "",
         term_months=term_months,
         auto_renews=auto_renews,
-        notice_period_days=int(notice.group(1)) if notice else None,
+        notice_period_days=int(notice.group(1)) if notice and int(notice.group(1)) <= 3650 else None,
         termination_fee=fee.group(1) if fee else "",
         governing_law=law.group(1).strip() if law else "",
         signatories=[s.strip() for s in signed if s.strip()],

@@ -30,4 +30,4 @@
 
 ### 8. Showing progress for slow AI steps
 **Problem:** Hosted models can take several seconds per step, and a spinner gives no information.
-**Solution:** The job stores per-step status, timing and a one-line detail. The UI polls only while something is processing and shows a six-step progress bar with the model used for each step.
+**Solution:** The job stores per-step status, timing and a one-line detail. The UI polls only while something is processing and shows a seven-step progress bar with the model used for each step.

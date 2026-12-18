@@ -11,12 +11,12 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, insert, select, update
 
 from . import local_ai
-from .checks import run_type_checks, summarize_checks
+from .checks import integrity_check, run_type_checks, summarize_checks
 from .config import Settings
 from .db import chunks, document_files, documents, get_engine, has_pgvector, jobs, reports
 from .ingestion import NO_TEXT_MESSAGE, IngestionError, Page, chunk_pages, clean_text, extract_text, scanned_pages
@@ -250,8 +250,11 @@ def advance(job_id: str, settings: Settings, router: AIRouter, budget_seconds: f
     def do_checks() -> str:
         info = ExtractedInfo.model_validate(state["info"])
         type_fields, found = run_type_checks(
-            info.document_type, full_text(), router, owner, job_id, today=date.today()
+            info.document_type, full_text(), router, owner, job_id, today=now().date()
         )
+        flag = integrity_check(bool(state.get("warning"))) if found else None
+        if flag:
+            found.append(flag)
         state["type_fields"] = type_fields
         state["checks"] = [c.model_dump() for c in found]
         return summarize_checks(info.document_type, found)
