@@ -2,7 +2,7 @@
 
 ### 1. Making it run with no paid APIs and no API key
 **Problem:** The brief forbids paid services, but an AI app normally needs an LLM key, and reviewers may not have one.
-**Solution:** Every AI task has a deterministic offline implementation (`local_ai.py`) behind the same router interface. With no key, the app and all 23 tests run fully offline; with a free Groq or Gemini key it uses hosted models. The same fallback also covers outages and spent budgets.
+**Solution:** Every AI task has a deterministic offline implementation (`local_ai.py`) behind the same router interface. With no key, the app and all 134 tests run fully offline; with a free Groq or Gemini key it uses hosted models. The same fallback also covers outages and spent budgets.
 
 ### 2. Getting reliable structured output from LLMs
 **Problem:** Models sometimes return prose, Markdown fences or JSON that does not match the expected shape.
