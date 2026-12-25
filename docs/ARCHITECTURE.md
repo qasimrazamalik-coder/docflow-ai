@@ -53,7 +53,7 @@ sequenceDiagram
   W->>W: 1 extract_text (per page)
   W->>D: 2 chunk_and_index (chunks + vectors)
   W->>R: 3 extract_fields (fast tier, JSON schema)
-  W->>R: 4 run_checks (fast tier extracts typed fields; Python decides pass/warn/fail)
+  W->>R: 4 run_checks (fast tier extracts typed fields, Python decides pass/warn/fail)
   W->>R: 5 summarize (fast tier)
   W->>R: 6 generate_insights (smart tier, summary + fields only)
   W->>D: 7 build_report (Markdown + JSON)
