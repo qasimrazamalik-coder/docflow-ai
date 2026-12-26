@@ -1,6 +1,16 @@
 # DocFlow AI
 
-**AI-powered business document processing, retrieval-augmented Q&A and automated report generation.**
+DocFlow turns PDFs, Word documents and text files into structured reports. Readers can ask a question and check the answer against the passages it cites.
+
+### Which passages support an answer?
+
+[Follow the ranking code](backend/app/retrieval.py) · [Inspect the API tests](backend/tests/test_api.py) · [Quick start](#quick-start)
+
+`hybrid_search` combines keyword and vector rankings. A passage can rank highly without being used in the answer. The test `test_only_cited_passages_are_returned_as_sources` checks that the source list reflects that distinction.
+
+After setup, run `cd backend && pytest -q tests/test_api.py -k "cited or do_not_answer"` from the repository root to check citation handling and the offline engine’s response when evidence is missing.
+
+**Index maintenance.** Reprocess documents after changing embedding models. Equal vector dimensions can hide a model mismatch.
 
 **Live demo:** https://docflow-web-rho.vercel.app. Sign in as `reviewer@docflow.ai` (the password is sent with the submission). The live site runs on Vercel with a Supabase Postgres database and Groq (`openai/gpt-oss-20b` for fast tasks, `openai/gpt-oss-120b` for insights); if Groq is unavailable it falls back to the offline engine.
 
